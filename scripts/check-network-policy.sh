@@ -90,6 +90,8 @@ if ! git rev-parse --verify --quiet "${BASE}^{commit}" >/dev/null; then
 fi
 
 TMP_DIR="$(mktemp -d 2>/dev/null || mktemp -d -t organic-policy)"
+# Invocata indirettamente via trap.
+# shellcheck disable=SC2329
 cleanup() { rm -rf "$TMP_DIR"; }
 trap cleanup EXIT INT TERM
 POLICY_FILE="$TMP_DIR/network-policy.yml"

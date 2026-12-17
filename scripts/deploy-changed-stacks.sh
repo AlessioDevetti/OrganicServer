@@ -205,12 +205,19 @@ mapfile -t STACKS < <(
 if [ "${#STACKS[@]}" -eq 0 ]; then
   log "nessuno stack modificato tra $BEFORE_FULL e $AFTER_FULL: nessuna azione"
   if mkdir -p "$(dirname "$STATE_FILE")" 2>/dev/null; then
-    {
+    if {
       printf 'sha=%s\n' "$AFTER_FULL"
       printf 'deployed_at=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
       printf 'stacks=\n'
-    } > "$STATE_FILE.tmp" && mv "$STATE_FILE.tmp" "$STATE_FILE" \
-      || log "WARN: impossibile aggiornare state file $STATE_FILE"
+    } > "$STATE_FILE.tmp"; then
+      if mv "$STATE_FILE.tmp" "$STATE_FILE"; then
+        :
+      else
+        log "WARN: impossibile aggiornare state file $STATE_FILE"
+      fi
+    else
+      log "WARN: impossibile aggiornare state file $STATE_FILE"
+    fi
   else
     log "WARN: impossibile aggiornare state file $STATE_FILE"
   fi
