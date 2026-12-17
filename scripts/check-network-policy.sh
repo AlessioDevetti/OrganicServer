@@ -400,24 +400,26 @@ BEGIN {
     }
   }
 
-  lower = tolower(trimmed);
+  checkline = trimmed;
+  sub(/^-[ \t]*/, "", checkline);
+  lower = tolower(checkline);
   if (lower ~ /^ipv4_address:[ \t]*/) {
-    flag("network", "ipv4_address vietato in ipv6-only: " trimmed);
+    flag("network", "ipv4_address vietato in ipv6-only: " checkline);
   } else if (lower ~ /^enable_ipv4:[ \t]*/) {
     val = lower; sub(/^enable_ipv4:[ \t]*/, "", val); val = trim(val);
-    if (val ~ /^(true|yes|on|1)$/) flag("network", "enable_ipv4 attivo: " trimmed);
+    if (val ~ /^(true|yes|on|1)$/) flag("network", "enable_ipv4 attivo: " checkline);
   } else if (lower ~ /^gateway_mode_ipv4:[ \t]*isolated/) {
     # isolamento IPv4: non apre IPv4
   } else if (lower ~ /^host_ip:[ \t]*/) {
-    val = trimmed; sub(/^[^:]*:[ \t]*/, "", val); val = unquote(val);
-    if (has_ipv4(val) || val == "0.0.0.0") flag("ingress", "host_ip IPv4: " trimmed);
+    val = checkline; sub(/^[^:]*:[ \t]*/, "", val); val = unquote(val);
+    if (has_ipv4(val) || val == "0.0.0.0") flag("ingress", "host_ip IPv4: " checkline);
   } else if (lower ~ /^(subnet|gateway|ip_range|host_bind|base):[ \t]*/) {
-    val = trimmed; sub(/^[^:]*:[ \t]*/, "", val); val = unquote(val);
-    if (has_ipv4(val)) flag("network", "subnet/gateway IPv4 in ipv6-only: " trimmed);
+    val = checkline; sub(/^[^:]*:[ \t]*/, "", val); val = unquote(val);
+    if (has_ipv4(val)) flag("network", "subnet/gateway IPv4 in ipv6-only: " checkline);
   } else if (lower ~ /enable_ipv4/ && lower ~ /(true|yes|on)/) {
-    flag("network", "opzione IPv4 attiva: " trimmed);
+    flag("network", "opzione IPv4 attiva: " checkline);
   } else if (lower ~ /enable_ip_masquerade/ && lower ~ /(true|yes|on)/) {
-    flag("network", "masquerade/NAT IPv4 attivo: " trimmed);
+    flag("network", "masquerade/NAT IPv4 attivo: " checkline);
   } else if (lower ~ /^network_mode:[ \t]*host/) {
     # non è IPv4 di per sé, ma elude il modello di rete gestito
     flag("network", "network_mode: host non ammesso dal modello di rete");
