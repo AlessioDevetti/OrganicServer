@@ -55,7 +55,6 @@ FAIL=0
 pass() { printf 'PASS: %s\n' "$*"; }
 skip() { printf 'SKIPPED: %s\n' "$*"; }
 fail() { printf 'FAIL: %s\n' "$*" >&2; FAIL=$((FAIL + 1)); }
-warn() { printf 'WARN: %s\n' "$*" >&2; }
 
 echo "== 1. Sintassi bash =="
 shopt -s nullglob
@@ -238,7 +237,7 @@ while IFS= read -r f; do
   { grep -nEo '([0-9a-fA-F]{1,4}:){2,}[0-9a-fA-F:]*' "$f" 2>/dev/null || true; } | while IFS= read -r hit; do
     line="${hit%%:*}"; ip="${hit#*:}"
     case "$ip" in
-      2001:db8:*|fd*:*|::1|::|2001:db8::) ;;
+      2001:db8:*|fd*:*|::1|::) ;;
       *) printf '%s:%s: IPv6 non documentale (%s)\n' "$f" "$line" "$ip" >> "$ip_hits" ;;
     esac
   done
