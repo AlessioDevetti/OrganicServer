@@ -29,12 +29,13 @@ cp -r stacks/_template "stacks/<servizio>"
 | `tmpfs` | Altri path scrivibili solo se necessari, con `noexec,nosuid` e size limitata. |
 | `healthchecks.txt` (opzionale) | Endpoint esterni per il deploy CI: righe `https://[...]/health` o `tcp://[host]:porta`. |
 
-### Rete e pubblicazione porte (IPv6-only di default)
+### Rete e pubblicazione (IPv6-only, edge routed)
 
-- Backend/database solo su `internal` (`internal: true`), senza `ports:`, con `expose:`.
-- Solo il reverse proxy può stare su `edge` e pubblicare porte, con binding IPv6 esplicito `"[::]:<porta>:<porta>/tcp"` e solo per porte autorizzate in `nftables`/`.ai/NETWORK.md`.
+- Backend/database solo su `internal` (`internal: true`), isolata: nessuna esposizione/forward verso l'esterno, con `expose:`.
+- `edge` è una rete IPv6-only **routed** (`gateway_mode_ipv6: routed`): i servizi esposti sono raggiungibili **direttamente** al proprio indirizzo IPv6 statico tramite l'host Docker router e il router upstream (OPNsense) che applica ACL/firewall (es. solo WireGuard/LAN). **Nessun reverse proxy obbligatorio** e nessun mapping `ports:` necessario.
+- Per esporre un servizio: scegli `edge` con `ipv6_address` deterministico e `expose:` per la porta interna; non aggiungere `ports:`/binding IPv4. Se usi `ports:` per casi eccezionali, solo binding IPv6 esplicito `[::]`.
 - `0.0.0.0` o binding IPv4 impliciti sono rifiutati da `scripts/check-network-policy.sh` senza eccezione `dual-stack` valida in `network-policy.yml` su `main`.
-- Le reti `edge`/`internal` sono esterne e create da `stacks/_network/compose.yml` (IPv6-only, `enable_ipv4: false`, no NAT): non ridefinirle.
+- Le reti `edge`/`internal` sono esterne e create da `stacks/_network/compose.yml` (IPv6-only, `enable_ipv4: false`, no NAT; `edge` routed): non ridefinirle.
 
 ### Segreti
 
@@ -45,7 +46,7 @@ cp -r stacks/_template "stacks/<servizio>"
 
 - `user:` non-root esplicito; `security_opt: [no-new-privileges:true]`; `cap_drop: [ALL]` (eventuali `cap_add` singoli motivati); `read_only: true` con `tmpfs` limitati.
 - Nessun mount di `/var/run/docker.sock` o altri socket runtime; nessun `privileged`, `pid: host`, `network_mode: host`, `ipc: host`.
-- Solo reti `edge`/`internal` con `ipv6_address` statico; nessuna rete/subnet ad-hoc; nessun IPv4 senza eccezione approvata.
+- Solo reti `edge`/`internal` con `ipv6_address` statico; `internal` per backend/database isolati, `edge` routed per servizi esposti direttamente via IPv6 (senza reverse proxy obbligatorio); nessuna rete/subnet ad-hoc; nessun IPv4 senza eccezione approvata.
 - Immagine pinnata, `healthcheck` esplicito, `restart: unless-stopped`.
 - Segreti solo tramite `env_file` esterno o meccanismo cifrato approvato.
 

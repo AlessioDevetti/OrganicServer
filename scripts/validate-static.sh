@@ -11,7 +11,7 @@ set -euo pipefail
 #   5. immagini pinnate (no :latest / tag mobili / tag mancante)
 #   6. scansione segreti: gitleaks (se presente) + pattern minimi
 #   7. scansione IP non documentali in code/config
-#   8. daemon.json.example: JSON valido, IPv6/ip6tables attivi, no pool IPv4
+#   8. daemon.json.example: JSON valido, IPv6/ip6tables/ip-forward attivi, no pool IPv4
 #   9. prompt-bloat: due misure separate (byte/righe/token stimati):
 #      (a) intera .ai/ storico incluso; (b) set minimo caricato 06:00
 #      (AGENTS.md + CONTEXT/NETWORK/QUEUE/RUNBOOK + prompts, esclusi
@@ -19,6 +19,7 @@ set -euo pipefail
 #  10. line endings: nessun file tracciato con CRLF nel working tree
 #  11. template pubblico: solo validate.yml attivo, nessun deploy/CODEOWNERS
 #      o PULL_REQUEST_TEMPLATE attivo in .github/ (esempi in examples/ci/)
+#  12. coerenza rete edge routed in stacks/_network/compose.yml e network-policy.yml
 #
 # Uso:
 #   scripts/validate-static.sh [--strict]
@@ -274,6 +275,9 @@ if data.get("ipv6") is not True:
 if data.get("ip6tables") is not True:
     print("daemon.json: 'ip6tables' deve essere true", file=sys.stderr)
     sys.exit(1)
+if data.get("ip-forward") is not True:
+    print("daemon.json: 'ip-forward' deve essere true per la modalità routed", file=sys.stderr)
+    sys.exit(1)
 cidr = data.get("fixed-cidr-v6")
 if not isinstance(cidr, str) or ":" not in cidr:
     print("daemon.json: 'fixed-cidr-v6' IPv6 mancante/non valido", file=sys.stderr)
@@ -385,6 +389,18 @@ if [ -e .github/CODEOWNERS ] || [ -e CODEOWNERS ] || [ -e .github/PULL_REQUEST_T
   true
 else
   pass "nessun CODEOWNERS/PULL_REQUEST_TEMPLATE attivo in .github/"
+fi
+
+echo "== 12. Coerenza rete edge routed (IPv6-only, no NAT, no reverse proxy obbligatorio) =="
+if [ -f stacks/_network/compose.yml ] && grep -Eq 'gateway_mode_ipv6:[[:space:]]*"?routed"?' stacks/_network/compose.yml; then
+  pass "stacks/_network/compose.yml: edge gateway_mode_ipv6 routed"
+else
+  fail "stacks/_network/compose.yml: manca gateway_mode_ipv6 routed su edge"
+fi
+if [ -f network-policy.yml ] && grep -Eq '^[[:space:]]*gateway_mode_ipv6:[[:space:]]*routed' network-policy.yml; then
+  pass "network-policy.yml: policy edge routed con filtraggio upstream"
+else
+  fail "network-policy.yml: manca edge.gateway_mode_ipv6: routed"
 fi
 
 echo

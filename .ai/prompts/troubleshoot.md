@@ -25,10 +25,11 @@ Lo snapshot contiene stato container, tag immagini, spazio disco, errori recenti
 
 | Controllo | Atteso (default IPv6-only) |
 | :--- | :--- |
-| Rete `edge` | `EnableIPv6=true`, `EnableIPv4=false`, `Internal=false`, subnet IPv6; IPv4 solo con eccezione approvata |
-| Rete `internal` | `EnableIPv6=true`, `EnableIPv4=false`, `Internal=true`, subnet IPv6 |
+| Rete `edge` | `EnableIPv6=true`, `EnableIPv4=false`, `Internal=false`, subnet IPv6, `gateway_mode_ipv6=routed`; IPv4 solo con eccezione approvata |
+| Rete `internal` | `EnableIPv6=true`, `EnableIPv4=false`, `Internal=true`, subnet IPv6 isolata |
 | Container | indirizzo `GlobalIPv6Address` coerente; `ipv4_address` assente salvo eccezione |
-| Porte | solo reverse proxy su `edge` con binding `[::]`; backend senza porte host |
+| Esposizione edge | raggiungibile direttamente all'IPv6 statico via routing (nessun reverse proxy obbligatorio, nessun `ports:` necessario); ACL/rotta statica su OPNsense |
+| Host router | `sysctl net.ipv6.conf.all.forwarding` = `1`; `ip -6 route` include subnet edge; nessun NAT66; `DOCKER-USER`/nft consente forward edge e droppa `internal` |
 | Healthcheck | `healthy` oppure `starting` entro start period |
 | DNS/Routing | default route IPv6 e risoluzione AAAA funzionanti; ICMPv6 non filtrato |
 
@@ -36,10 +37,10 @@ Una divergenza è un'anomalia: registrala nel report runtime (`$ORGANIC_RUNTIME_
 
 ## 3. Classificazione e proposta
 
-Cause tipiche: probe healthcheck errato, dipendenza non pronta, permessi volume, crash applicativo, indirizzo IPv6 duplicato/errato, porta occupata, DNS AAAA mancante, regola ICMPv6/firewall mancante, dipendenza IPv4-only non coperta da eccezione.
+Cause tipiche: probe healthcheck errato, dipendenza non pronta, permessi volume, crash applicativo, indirizzo IPv6 duplicato/errato, porta occupata, DNS AAAA mancante, regola ICMPv6/firewall mancante, dipendenza IPv4-only non coperta da eccezione, **routing edge non funzionante** (forwarding IPv6 disabilitato su host Debian, `gateway_mode_ipv6` non routed, rotta statica/gateway mancante su OPNsense, regola Pass mancante o sorgente fuori da WireGuard/LAN, `AllowedIPs` WireGuard senza subnet edge, `DOCKER-USER`/nft che droppa il forward edge).
 
 - Se il fix è una modifica di stack nei limiti Tier 2 (solo `stacks/`), proponila su branch `ai/*` con validazione (`validate-static.sh`, `check-network-policy.sh`, `check-protected-paths.sh`), commit, PR/MR e piano di rollback. Non applicarla in produzione.
-- Se il fix richiede Tier 3 (firewall, daemon Docker, SSH, interfacce, kernel, permessi) o modifica di script/policy/CI: descrivi comandi proposti e motivazione nella PR/MR o issue e attendi l'operatore.
+- Se il fix richiede Tier 3 (firewall/OPNsense/`DOCKER-USER`, forward IPv6/sysctl, daemon Docker, SSH, interfacce, kernel, permessi) o modifica di script/policy/CI: descrivi comandi proposti e motivazione nella PR/MR o issue e attendi l'operatore. Per edge routed verificare in particolare `sysctl net.ipv6.conf.all.forwarding`, `ip -6 route`, `docker network inspect edge` (options), `nft list ruleset`/`ip6tables-nft -S DOCKER-USER`, rotta statica e regola Pass/AllowedIPs su OPNsense.
 - Se dipende da IPv4 senza eccezione approvata: proponi NAT64/DNS64 o richiesta `egress-only`; non aggiungere binding IPv4.
 
 ## 4. Documentare e chiudere

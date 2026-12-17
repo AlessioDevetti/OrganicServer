@@ -1,30 +1,40 @@
 #!/usr/sbin/nft -f
-# OrganicServer - nftables baseline IPv6-only (default, no NAT).
+# OrganicServer - nftables baseline IPv6-only, edge ROUTED, no NAT.
 #
 # Target: Debian (nftables nativo + Docker con backend iptables-nft /
 # ip6tables-nft, catene DOCKER-USER in table ip filter e ip6 filter).
 # TIER 3: human operator only. The agent must never load or modify this file
 # on the host; it may only read the active ruleset and report.
 #
-# Modello di default:
-#   - IPv6-only senza NAT: nessun NAT66, nessun masquerade IPv4;
-#   - default-deny SIMMETRICO su IPv4 e IPv6 verso i container backend;
-#   - solo il reverse proxy espone porte IPv6 esplicite;
-#   - backend `internal` (br-internal) non raggiungibile dall'esterno;
+# Modello di rete:
+#   - IPv6-only senza NAT: nessun NAT66/masquerade IPv6, nessun NAT IPv4;
+#   - `edge` è ROUTED (gateway_mode_ipv6: routed): i servizi su edge sono
+#     raggiungibili direttamente via IPv6 statico; NON serve un reverse proxy
+#     e non servono mapping `ports:` sull'host;
+#   - l'host Docker è router di transito (sysctl net.ipv6.conf.all.forwarding=1
+#     persistente su Debian): questo file CONSENTE il forward IPv6 routed
+#     da/verso la subnet edge, delegando l'ACL (es. solo WireGuard/LAN) al
+#     router upstream (es. OPNsense), che deve avere una rotta statica per la
+#     subnet edge verso l'IPv6 dell'host Docker;
+#   - `internal` (br-internal) resta ISOLATA: drop esplicito simmetrico
+#     IPv4/IPv6 verso la subnet internal, nessuna esposizione/forward;
 #   - IPv4 in ingresso ammesso SOLO per una eccezione `dual-stack` con
 #     scope `ingress-and-egress` approvata in network-policy.yml su main.
+#
+# ATTENZIONE: i prefissi 2001:db8:20::/64 (edge) e 2001:db8:30::/64 (internal)
+# sono segnaposto RFC 3849. Sostituirli con i prefissi reali documentati in
+# .ai/CONTEXT.md prima di applicare in produzione.
 #
 # Compatibilità Debian / Docker (verificare prima di applicare):
 #   - Docker su Debian usa di norma iptables-nft/ip6tables-nft (backend nft):
 #     controllare con `iptables-nft -V` e `update-alternatives --display iptables`.
 #   - Docker crea le tabelle `ip filter` e `ip6 filter` con le catene
 #     `DOCKER`, `DOCKER-USER`, `DOCKER-ISOLATION-STAGE-*`.
-#   - Le regole di filtro del traffico forwarded verso i container vanno
-#     messe nelle catene `DOCKER-USER` di ENTRAMBE le tabelle (`ip filter`
-#     e `ip6 filter`), che vengono attraversate PRIMA delle regole di
-#     pubblicazione di Docker. Il file applica un default-drop esplicito
-#     simmetrico in entrambe le catene, dopo `established,related`,
-#     l'egress da `br-edge` e le eccezioni esplicite.
+#   - Le regole di filtro del traffico forwarded/routed dei container vanno
+#     nelle catene `DOCKER-USER` di ENTRAMBE le tabelle (`ip filter` e
+#     `ip6 filter`). Su ip6 filter: default-drop per sorgenti non autorizzate
+#     dal router (ACL delegata a OPNsense) ma ACCEPT per la subnet edge routed
+#     e per l'egress da br-edge, DROP esplicito per la subnet internal.
 #   - ORDINE DI CARICAMENTO RISPETTO A DOCKER: applicare SOLO DOPO che
 #     Docker è avviato (`systemctl is-active docker`) e ha creato le tabelle
 #     `ip filter`/`ip6 filter` con le catene `DOCKER-USER`. I comandi
@@ -38,6 +48,7 @@
 #
 # Review and adapt before applying (Tier 3):
 #   systemctl is-active docker
+#   sysctl net.ipv6.conf.all.forwarding   # atteso 1
 #   nft -c -f config/nftables/organic-docker.nft.example
 #   nft -f  config/nftables/organic-docker.nft.example
 #   nft list ruleset
@@ -61,29 +72,36 @@ table ip filter {
 
         # Esempio eccezione dual-stack approvata (sostituire placeholder
         # con indirizzo reale documentato in .ai/CONTEXT.md):
-        # ip daddr <REVERSE_PROXY_V4> tcp dport { 80, 443 } accept
+        # ip daddr <REVERSE_PROXY_OR_SERVICE_V4> tcp dport { 80, 443 } accept
 
         drop
     }
 }
 
-# IPv6 forwarding verso i container: default drop simmetrico.
-# Ammessi: established/related, ICMPv6 essenziale (ND/RA/PTB), egress
-# dal bridge edge, e solo il reverse proxy IPv6 su porte esplicite.
-# Il backend `internal` resta negato dal drop finale (nessuna eccezione).
+# IPv6 forwarding routed per `edge`: default drop per traffico non edge,
+# ACCEPT esplicito per la subnet edge da/verso il router upstream (ACL e
+# regola Pass WireGuard/LAN sono su OPNsense), DROP esplicito per internal.
 table ip6 filter {
     chain DOCKER-USER {
         ct state established,related accept
         icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert, packet-too-big, destination-unreachable, time-exceeded, parameter-problem } accept
+
+        # Isolamento backend: internal non deve mai essere forwarded.
+        # Placeholder RFC 3849: sostituire con la subnet reale da .ai/CONTEXT.md.
+        ip6 daddr 2001:db8:30::/64 drop
+
+        # Egress nativo dai container edge (nessun NAT66/masquerade).
         iifname "br-edge" accept
 
-        # Reverse proxy IPv6: uncomment and replace placeholders from
-        # .ai/CONTEXT.md; keep only explicit (address, port) pairs.
-        # ip6 daddr <REVERSE_PROXY_V6> tcp dport { 80, 443 } accept
+        # Ingress routed dal router upstream verso i servizi su edge
+        # (indirizzi IPv6 statici diretti, nessun reverse proxy obbligatorio).
+        # L'ACL (es. solo WireGuard/LAN) è applicata su OPNsense; qui si
+        # consente il forward verso la subnet edge, non verso internal.
+        # Placeholder RFC 3849: sostituire con la subnet reale edge.
+        ip6 daddr 2001:db8:20::/64 accept
 
-        # Backend `internal` IPv6: esplicitamente negato (oltre al default
-        # drop finale); nessuna regola di ingresso deve essere aggiunta qui.
-        # ip6 daddr <BACKEND_INTERNAL_V6_SUBNET> drop
+        # IPv4 routed/ingress verso edge resta default-drop: solo una
+        # eccezione dual-stack `ingress-and-egress` approvata aggiunge regole.
 
         drop
     }
@@ -92,7 +110,7 @@ table ip6 filter {
 # --- Baseline host nativo (nftables inet) -----------------------------
 # Policy drop su input e forward per ENTRAMBE le famiglie. Le regole
 # DOCKER-USER sopra sono il punto di applicazione per il traffico
-# forwarded/pubblicato dei container; questa tabella e' la baseline host.
+# forwarded/routed dei container; questa tabella e' la baseline host.
 table inet organic_docker {
     chain input {
         type filter hook input priority filter; policy drop;
@@ -108,8 +126,8 @@ table inet organic_docker {
         # Management access (SSH) IPv6, prefissi espliciti documentati.
         # tcp dport 22 ip6 saddr <MGMT_PREFIX_V6> accept
 
-        # Reverse proxy published ports, IPv6 only (sostituire placeholder).
-        # ip6 daddr <REVERSE_PROXY_V6> tcp dport { 80, 443 } accept
+        # Nessun reverse proxy obbligatorio: i servizi su edge sono routed e
+        # non richiedono porte pubblicate sull'host (input solo management).
     }
 
     chain forward {
@@ -123,16 +141,23 @@ table inet organic_docker {
         icmpv6 type echo-request limit rate 10/second burst 20 packets accept
         icmp type { echo-request, destination-unreachable, time-exceeded, parameter-problem } limit rate 10/second burst 20 packets accept
 
-        # Egress IPv6 nativo dai container esposti su edge.
+        # Default-deny esplicito verso backend `internal` per ENTRAMBE le
+        # famiglie (in aggiunta alla policy drop), PRIMA di qualsiasi accept
+        # per edge. Placeholder: sostituire con subnet reali da .ai/CONTEXT.md.
+        ip6 daddr 2001:db8:30::/64 drop
+        ip  daddr 192.0.2.0/24 drop
+
+        # Egress IPv6 routed dai container su edge verso l'esterno.
         iifname "br-edge" accept
 
-        # Ingress esterno IPv6 solo verso reverse proxy su porte esplicite:
-        # ip6 daddr <REVERSE_PROXY_V6> tcp dport { 80, 443 } accept
+        # Ingress routed dal router upstream (OPNsense) verso la subnet edge:
+        # nessun reverse proxy obbligatorio, ogni servizio è raggiungibile al
+        # proprio IPv6 statico. L'ACL (sorgenti WireGuard/LAN, porte) resta
+        # sul router upstream; qui si autorizza il forward verso edge.
+        # Placeholder RFC 3849: sostituire con la subnet reale edge.
+        ip6 daddr 2001:db8:20::/64 accept
 
-        # Default-deny esplicito verso backend `internal` per ENTRAMBE le
-        # famiglie (in aggiunta alla policy drop): sostituire i placeholder
-        # con subnet/indirizzi reali da .ai/CONTEXT.md prima di applicare.
-        # ip6 daddr <BACKEND_INTERNAL_V6_SUBNET> drop
-        # ip  daddr <BACKEND_INTERNAL_V4_SUBNET> drop
+        # IPv4 routed verso servizi edge solo con eccezione dual-stack
+        # `ingress-and-egress` approvata (nessuna regola di default).
     }
 }

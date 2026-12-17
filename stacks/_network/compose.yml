@@ -1,12 +1,25 @@
 # OrganicServer - shared IPv6-only Docker networks (default, no NAT).
 #
-# Policy: network-policy.yml -> default_stack: ipv6-only.
+# Policy: network-policy.yml -> default_stack: ipv6-only, edge routed up to
+# the upstream router (OPNsense) which owns the ACL/firewall rules.
 # Le subnet sono segnaposto RFC 3849 (2001:db8::/32): sostituire con il
 # prefisso provider per `edge` e con ULA RFC 4193 per `internal` in
 # produzione, registrandole in .ai/CONTEXT.md.
 #
-# Requisito minimo: Docker Engine >= 27.0 e Docker Compose con supporto
-# a `enable_ipv4: false` sulle reti bridge. Verificare con:
+# Architettura:
+#   - `edge` è una rete IPv6-only ROUTED: ogni servizio è raggiungibile
+#     direttamente tramite il proprio indirizzo IPv6 statico (nessun reverse
+#     proxy obbligatorio, nessun mapping ports: necessario). L'host Docker
+#     agisce da router di transito (net.ipv6.conf.all.forwarding=1 lato host)
+#     e il router upstream (es. OPNsense) applica ACL/firewall e rotta
+#     statica verso la subnet edge.
+#   - `internal` resta isolata (`internal: true`): database/servizi interni
+#     non sono raggiungibili né dall'esterno né in uscita.
+#   - Nessun NAT66/masquerade IPv6 e nessun NAT IPv4.
+#
+# Requisito minimo: Docker Engine con supporto a
+# `com.docker.network.bridge.gateway_mode_ipv6=routed` (verificare con
+# `docker network create --help`) e a `enable_ipv4: false`. Validare con:
 #   docker compose -f stacks/_network/compose.yml config
 #
 # Il dual-stack NON è il default: solo un servizio con eccezione
@@ -41,7 +54,9 @@ networks:
           gateway: "2001:db8:20::1"
     driver_opts:
       com.docker.network.bridge.name: "br-edge"
-      # IPv6 nativo, nessun NAT66 e nessun NAT IPv4.
+      # IPv6 routed: forward instradato verso/da upstream (host come router di
+      # transito), nessun NAT66/masquerade. L'ACL è delegata al router upstream.
+      com.docker.network.bridge.gateway_mode_ipv6: "routed"
       com.docker.network.bridge.enable_ip_masquerade: "false"
 
   internal:

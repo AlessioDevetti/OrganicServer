@@ -631,6 +631,8 @@ BEGIN {
     flag("network", "opzione IPv4 attiva: " checkline);
   } else if (lower ~ /enable_ip_masquerade/ && lower ~ /(true|yes|on)/) {
     flag("network", "masquerade/NAT IPv4 attivo: " checkline);
+  } else if (lower ~ /gateway_mode_ipv6/ && lower ~ /[:=][ \t]*["\047]?nat["\047]?([ \t]|$)/) {
+    flag("network", "NAT66/gateway_mode_ipv6 nat non ammesso (usare routed): " checkline);
   }
   if (trimmed ~ /(^|[^0-9])0\.0\.0\.0([^0-9]|$)/) {
     flag("ingress", "binding 0.0.0.0 vietato in ipv6-only: " trimmed);

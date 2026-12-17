@@ -1,12 +1,14 @@
 # ==================================================================
-# OrganicServer — stack pilota whoami (IPv6-only, default policy)
+# OrganicServer — stack pilota whoami (IPv6-only routed edge)
 #
-# Servizio HTTP minimale per validare la rete edge IPv6-only e il
+# Servizio HTTP minimale per validare la rete edge IPv6-only routed e il
 # baseline hardened. Derivato da stacks/_template/compose.yml.
 #
-# Nessuna porta pubblicata sull'host: il container è raggiungibile solo
-# sulla rete edge all'indirizzo statico IPv6 2001:db8:20::20 (placeholder
-# RFC 3849, da sostituire con il prefisso provider in produzione).
+# Nessuna porta pubblicata sull'host e nessun reverse proxy obbligatorio:
+# il container è raggiungibile direttamente al proprio indirizzo statico
+# IPv6 2001:db8:20::20 (placeholder RFC 3849 da sostituire in produzione)
+# tramite l'host Docker router e la rotta/ACL sul router upstream
+# (OPNsense, es. accesso consentito solo da WireGuard/LAN).
 # ==================================================================
 
 name: whoami
@@ -44,9 +46,11 @@ services:
       - path: /etc/organic-server/secrets/whoami.env
         required: false
 
-    # Solo edge: indirizzo IPv6 deterministico nel range degli edge
-    # services (::20), registrato in .ai/CONTEXT.md. Nessun IPv4:
-    # default_stack ipv6-only senza eccezione dual-stack approvata.
+    # Solo edge routed: indirizzo IPv6 deterministico nel range degli edge
+    # services (::20), registrato in .ai/CONTEXT.md e raggiungibile
+    # direttamente via routing IPv6 (gateway_mode_ipv6: routed), senza
+    # pubblicare porte sull'host. Nessun IPv4: default_stack ipv6-only senza
+    # eccezione dual-stack approvata.
     networks:
       edge:
         ipv6_address: "2001:db8:20::20"

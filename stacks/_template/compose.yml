@@ -2,6 +2,10 @@
 # OrganicServer — hardened IPv6-only stack blueprint (default)
 #
 # Policy: network-policy.yml -> default_stack: ipv6-only (no NAT).
+# Rete `edge` IPv6-only ROUTED: i servizi sono raggiungibili direttamente
+# al proprio indirizzo IPv6 statico, senza reverse proxy obbligatorio né
+# mapping `ports:`; l'ACL è sul router upstream (OPNsense). La rete
+# `internal` resta isolata per backend/database.
 # Il dual-stack è opt-in esclusivo: richiede una eccezione approvata
 # dall'operatore umano in network-policy.yml sul branch main.
 #
@@ -58,19 +62,25 @@ services:
         required: false
 
     # Deterministic IPv6 addresses on the network that matches the role.
-    #   internal: backend/database, host IDs ::10 upward
-    #   edge:     reverse proxy/edge only, host IDs ::20 upward
-    # Never attach a backend service to edge. Do NOT add ipv4_address
+    #   internal: backend/database, host IDs ::10 upward, isolated
+    #   edge:     services exposed directly via routed IPv6, host IDs ::20
+    #             upward. Edge is IPv6-only routed: each service is reachable
+    #             at its static IPv6 through the Docker host router and the
+    #             upstream router (OPNsense) ACL (e.g. WireGuard/LAN).
+    # Never attach a backend/database to edge. Do NOT add ipv4_address
     # unless an approved dual-stack exception exists in network-policy.yml.
     # Record the IPv6 address in .ai/CONTEXT.md before the first deploy.
     networks:
       internal:
         ipv6_address: "2001:db8:30::10"
 
-    # Internal only: no host port publishing. Only the reverse proxy may
-    # publish on edge, IPv6-only with an explicit [::] binding and only
-    # for ports authorised in nftables/.ai/NETWORK.md.
-    # Example: ports: ["[::]:8080:8080/tcp"]
+    # Routed edge (IPv6-only): no host port publishing and NO reverse proxy
+    # required. Using edge instead of internal exposes the service directly
+    # on its static IPv6 address (firewall/ACL on the upstream router).
+    #   edge:
+    #     ipv6_address: "2001:db8:20::20"
+    # Mapping `ports:` is not needed for routed IPv6 exposure: keep only
+    # `expose:` for internal container port documentation.
     expose:
       - "8080"
 

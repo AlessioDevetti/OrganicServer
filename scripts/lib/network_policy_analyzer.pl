@@ -331,6 +331,13 @@ for (my $i = 0; $i < @pairs; $i += 2) {
                     if ($opt_lc =~ /enable_ip_masquerade/ && truthy($val)) {
                         push @top_violations, ['network', "$base.driver_opts.$opt", "masquerade/NAT IPv4 attivo: $opt"];
                     }
+                    if ($opt_lc =~ /gateway_mode_ipv6/) {
+                        my $gmode = lc(trim(sval($val)));
+                        # routed è la modalità ammessa per edge; nat (NAT66) vietato.
+                        if ($gmode eq 'nat') {
+                            push @top_violations, ['network', "$base.driver_opts.$opt", "NAT66/gateway_mode_ipv6 nat non ammesso (usare routed)"];
+                        }
+                    }
                 }
             }
             if (exists $nd->{ipv4_address}) {
