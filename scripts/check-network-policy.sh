@@ -64,22 +64,24 @@ if ! git rev-parse --verify --quiet "${BASE}^{commit}" >/dev/null; then
   exit 2
 fi
 
-POLICY_REL="network-policy.yml"
-if ! git cat-file -e "${BASE}:${POLICY_REL}" 2>/dev/null; then
-  if git cat-file -e "${BASE}:policy/network-policy.yml" 2>/dev/null; then
-    POLICY_REL="policy/network-policy.yml"
-  else
-    echo "check-network-policy: network-policy.yml assente su $BASE" >&2
-    exit 2
-  fi
-fi
-
 TMP_DIR="$(mktemp -d 2>/dev/null || mktemp -d -t organic-policy)"
 cleanup() { rm -rf "$TMP_DIR"; }
 trap cleanup EXIT INT TERM
-
 POLICY_FILE="$TMP_DIR/network-policy.yml"
-git show "${BASE}:${POLICY_REL}" > "$POLICY_FILE"
+
+POLICY_REL="network-policy.yml"
+if git cat-file -e "${BASE}:${POLICY_REL}" 2>/dev/null; then
+  git show "${BASE}:${POLICY_REL}" > "$POLICY_FILE"
+elif git cat-file -e "${BASE}:policy/network-policy.yml" 2>/dev/null; then
+  POLICY_REL="policy/network-policy.yml"
+  git show "${BASE}:${POLICY_REL}" > "$POLICY_FILE"
+else
+  # Bootstrap fail-closed: policy assente sul branch protetto = default
+  # ipv6-only senza eccezioni. Mai leggere la policy dal branch della PR/MR.
+  echo "check-network-policy: WARN $POLICY_REL assente su $BASE -> default ipv6-only, exceptions=[] (fail-closed)" >&2
+  printf 'default_stack: ipv6-only\nexceptions: []\n' > "$POLICY_FILE"
+  POLICY_REL="$POLICY_REL (default fail-closed, assente su base)"
+fi
 
 TODAY="$(date -u +%Y-%m-%d)"
 
@@ -473,11 +475,14 @@ for f in "${FILES[@]}"; do
       svcpart="${rest%%|*}"
       rest="${rest#*|}"
       detail="${rest%%|*}"
-      msg="${rest#*|}"
+      rest="${rest#*|}"
       if [ "$status" = "ALLOWED" ]; then
-        echo "NETWORK-POLICY-ALLOWED: $loc $svcpart $detail — $msg"
+        review="${rest%%|*}"
+        msg="${rest#*|}"
+        echo "NETWORK-POLICY-ALLOWED: $loc $svcpart $detail $review — $msg"
         TOTAL_ALLOWED=$((TOTAL_ALLOWED + 1))
       else
+        msg="$rest"
         echo "NETWORK-POLICY-VIOLATION: $loc $svcpart $detail — $msg" >&2
         TOTAL_VIOLATIONS=$((TOTAL_VIOLATIONS + 1))
       fi
