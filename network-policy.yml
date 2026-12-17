@@ -2,7 +2,7 @@
 # OrganicServer — Network policy (normativo, protetto)
 #
 # File di proprietà dell'operatore umano: modificabile solo tramite PR
-# approvata da CODEOWNERS e mai da branch ai/* (vedi scripts/check-protected-paths.sh).
+# approvata da revisione umana e mai da branch ai/* (vedi tools/validate_repo.py).
 # Le pipeline leggono SEMPRE questo file dal branch di base di riferimento
 # (main locale offline-first, origin/main in CI remota), mai dalla versione
 # proposta nella PR/MR.
@@ -17,6 +17,8 @@
 #   - Host Docker = router di transito SENZA firewall/ACL host-side:
 #     net.ipv6.conf.all.forwarding=1 persistente sull'host Debian, nessun
 #     nftables/DOCKER-USER custom, nessun NAT66/masquerade IPv6.
+#     roles/nftables e' GATED: con host_firewalling: none non applica regole;
+#     l'eventuale template inet default-drop resta solo opt-in Tier 3.
 #   - TUTTO il filtraggio ingress/egress è delegato al firewall del router
 #     upstream (es. OPNsense): rotta statica per la subnet edge verso
 #     l'IPv6 dell'host Docker, regole Pass/Block gestite dall'operatore

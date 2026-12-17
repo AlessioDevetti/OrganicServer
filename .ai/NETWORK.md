@@ -1,42 +1,82 @@
-# Network & Connectivity Guidelines — IPv6-only routed edge, dual-stack opt-in
+# Network & Connectivity Guidelines — IPv6-only routed, host_firewalling none
 
-> Target **Debian** (`nftables`/`iptables-nft`, `systemd`). Normativo read-only (`root:root 0644`), modifiche solo umane via PR/CODEOWNERS.
-> Policy: `network-policy.yml` su `main`, letta sempre dal branch base (mai dalla proposta) con parser strutturato (`python3`+PyYAML o `yq`; fallback AWK con warning). Policy assente su base = fail-hard; `--allow-missing-base-policy` solo bootstrap esplicito.
+> Target **Debian**. Normativo read-only (`root:root 0644`), modifiche solo
+> umane (Tier 3). Policy: `network-policy.yml` su `main`, letta sempre dal
+> branch base (mai dalla PR) dal validatore Python `tools/validate_repo.py`.
 
 ## 1. Management plane
-Mai riavviare/ricaricare/svuotare interfaccia management, firewall o VPN in run agente. SSH/VPN sono Tier 3.
+
+Mai riavviare/svuotare interfaccia management, firewall o VPN in run agente.
+SSH/VPN sono Tier 3. L'agente non ha accesso a Docker, sudo o interfacce host.
 
 ## 2. Policy, reti Docker e architettura routed
 
-- **Default `ipv6-only` senza NAT**: nessun IPv4/NAT IPv4/NAT66; IPv6 instradato nativamente end-to-end. Reti create da `stacks/_network/compose.yml`, `external: true`: `edge` (`internal: false`) e `internal` (`internal: true`, isolata: backend/database senza egress né esposizione).
-- **`edge` è ROUTED** (`com.docker.network.bridge.gateway_mode_ipv6: routed`, `enable_ipv4: false`, `enable_ip_masquerade: false`): ogni servizio è raggiungibile **direttamente** al proprio `ipv6_address` statico; **nessun reverse proxy obbligatorio** e nessun mapping `ports:` necessario. **Nessun firewall/ACL o DOCKER-USER host-side** (`host_firewalling: none`): TUTTO il filtraggio in ingresso e in uscita è delegato al firewall del router upstream (es. OPNsense: rotta statica per la subnet edge verso l'IPv6 dell'host Docker, regole Pass/Block gestite dall'operatore; `AllowedIPs` WireGuard includono la subnet edge). L'host Docker è solo router di transito (`net.ipv6.conf.all.forwarding=1` persistente su Debian) e non blocca il traffico consentito dal router.
-- **Dual-stack solo opt-in**: servizio con eccezione valida e non scaduta in `network-policy.yml` su `main` (`service`, `stack: dual-stack`, `scope: egress-only | ingress-and-egress`, `approved_by` umano, `reason`, `review_after`). `egress-only` solo uscita verso endpoint IPv4-only (preferire NAT64/DNS64); `ingress-and-egress` solo se provato necessario.
-- IPv4 richiesto senza eccezione: non aggiungere binding/subnet/`ipv4_address`/`enable_ipv4: true`/NAT; fermati e proponi IPv6, NAT64/DNS64 o richiesta `egress-only`.
-- **Bypass host vietati** (hard fail, non copribili da eccezione rete): `network_mode`/`pid`/`ipc`/`uts: host`, `privileged: true`, `cap_add` larghi (`ALL`, `SYS_ADMIN`, `NET_ADMIN`, `SYS_PTRACE`, `SYS_MODULE`), bind-mount `/`, `/etc`, `/proc`, `/sys`, `/boot`, `docker.sock`. Casi legittimi = approvazione umana su file protetto.
-- `gateway_mode_ipv6: routed` è ammesso; `gateway_mode_ipv6: nat` (NAT66) è rifiutato dai check.
+- **Default `ipv6-only` senza NAT**: nessun IPv4/NAT IPv4/NAT66; IPv6
+  instradato end-to-end. Reti `edge` (`internal: false`) e `internal`
+  (`internal: true`, isolata). Subnet/gateway parametrizzati in
+  `inventory/group_vars/all/network.yml` e iniettati nel Compose dal ruolo
+  `docker_stack` (`ORGANIC_EDGE_SUBNET`, `ORGANIC_EDGE_GATEWAY`,
+  `ORGANIC_INTERNAL_SUBNET`, `ORGANIC_INTERNAL_GATEWAY`).
+- **`edge` è ROUTED** (`com.docker.network.bridge.gateway_mode_ipv6: routed`,
+  `enable_ipv4: false`, `enable_ip_masquerade: false`): ogni servizio risponde
+  direttamente sul proprio `ipv6_address` statico; nessun reverse proxy
+  obbligatorio né `ports:` necessario. L'host Docker è router di transito
+  (`net.ipv6.conf.all.forwarding=1` persistente via `base_host`).
+- **Firewall host gated:** `network-policy.yml` impone
+  `edge.host_firewalling: none`. `roles/nftables` verifica la policy e non
+  applica alcuna regola finché è `none`; il template `inet` default-drop con
+  ICMPv6 è solo opt-in Tier 3 dopo modifica policy. Tutto il filtraggio
+  ingress/egress resta sul router upstream (OPNsense/WireGuard: rotta statica
+  subnet `edge` verso IPv6 host Docker, regole Pass/Block, `AllowedIPs` con
+  subnet `edge`).
+- **Dual-stack solo opt-in**: eccezione valida e non scaduta in
+  `network-policy.yml` su `main` (`service`, `stack: dual-stack`,
+  `scope: egress-only | ingress-and-egress`, `approved_by` umano, `reason`,
+  `review_after`). `egress-only` solo uscita IPv4; `ingress-and-egress` solo se
+  provato necessario. Preferire NAT64/DNS64.
+- **Bypass host vietati** (hard fail, non copribili da eccezione):
+  `network_mode`/`pid`/`ipc`/`uts: host`, `privileged: true`, `cap_add` larghi
+  (`ALL`, `SYS_ADMIN`, `NET_ADMIN`, `SYS_PTRACE`, `SYS_MODULE`), bind-mount
+  `/`, `/etc`, `/proc`, `/sys`, `/boot`, `docker.sock`.
+- `gateway_mode_ipv6: nat` rifiutato; `routed` ammesso.
 
 | Network | Ruolo | Subnet IPv6 placeholder | `internal` | IPv4 |
 | :--- | :--- | :--- | :--- | :--- |
-| `edge` | servizi esposti via IPv6 routed diretto (no proxy obbligatorio, nessun firewall host; filtraggio solo sul router) | `2001:db8:20::/64` (prefisso provider reale) | `false` | `enable_ipv4: false` |
-| `internal` | backend/database isolati | `2001:db8:30::/64` (ULA RFC 4193 reale) | `true` | `enable_ipv4: false` |
+| `edge` | servizi esposti via IPv6 routed diretto | `2001:db8:20::/64` | `false` | `enable_ipv4: false` |
+| `internal` | backend/database isolati | `2001:db8:30::/64` (o ULA `fd00::/8`) | `true` | `enable_ipv4: false` |
 
-- Il daemon (`/etc/docker/daemon.json`) è Tier 3 (`config/docker/daemon.json.example`: `ipv6`, `ip6tables`, `ip-forward` true, nessun pool IPv4); togliere il pool IPv4 non basta: verificare live `EnableIPv4=false`/IPAM senza IPv4, gateway mode routed su `edge` e isolare `docker0` IPv4 se presente.
+- Docker daemon (`roles/docker_engine`): `ipv6`, `ip6tables`, `ip-forward`
+  true, `fixed-cidr-v6` IPv6, nessun pool IPv4, log rotation. Togliere il pool
+  IPv4 non basta: verificare live `EnableIPv4=false`/IPAM senza IPv4 e
+  `gateway_mode_ipv6=routed`; isolare `docker0` IPv4 se presente (Tier 3).
 
 ## 3. Indirizzi e porte
 
-- Indirizzi statici solo `ipv6_address` (no DHCP/SLAAC): `edge` da `::20` in su, `internal` da `::10` in su; host ID stabile, registrato in `.ai/CONTEXT.md`. `ipv4_address` solo con eccezione approvata.
-- Su `edge` routed non servono `ports:` né reverse proxy: il servizio risponde sul proprio IPv6 statico (porta interna in `expose:`). Se un caso eccezionale richiede `ports:`, solo binding IPv6 esplicito `"[::]:porta:porta/tcp"`, mai `0.0.0.0`/binding IPv4 impliciti.
-- Backend su `internal` senza `ports:`, solo `expose:` e indirizzo IPv6.
-- Verifiche read-only: `ss -6 -tulpn` (e `ss -4 -tulpn` per audit residui), `ip -6 a`, `ip -6 r`, `sysctl net.ipv6.conf.all.forwarding`, `docker network inspect edge/internal`, `getent ahostsv6 <fqdn>`.
+- Indirizzi statici solo `ipv6_address`: `edge` da `::20` in su, `internal` da
+  `::10` in su; host ID stabile registrato in `.ai/CONTEXT.md`. `ipv4_address`
+  solo con eccezione approvata.
+- Su `edge` routed non servono `ports:` né reverse proxy: `expose:` per la
+  porta interna. Se eccezionalmente serve `ports:`, solo binding IPv6 esplicito
+  `"[::]:porta:porta/tcp"`, mai `0.0.0.0`/IPv4 implicito.
+- Backend su `internal` senza `ports:`, solo `expose:`.
+- **RFC 7217:** dove Ansible configura interfacce host, abilitare
+  `net.ipv6.conf.<iface>.addr_gen_mode=2` tramite
+  `organic_rfc7217_interfaces` (default vuoto per non cambiare indirizzi/
+  lockout); evitare EUI-64 esposto al MAC.
 
-## 4. DNS, egress, NAT64/DNS64, ICMPv6
+## 4. DNS, egress, ICMPv6
 
-- Verificare egress IPv6 e DNS AAAA; se fallisce in run schedulato, interrompere aggiornamenti/proposte e riportare il diagnostico nel report runtime.
-- Endpoint IPv4-only: preferire **NAT64/DNS64** al gateway (Tier 3 operatore); fallback eccezione `egress-only` approvata. ICMPv6 (ND 133-136, Packet Too Big 2, unreachable/time-exceeded/parameter-problem) obbligatorio: mai bloccarlo tutto.
+- Verificare egress IPv6 e DNS AAAA (pre-check `playbooks/agent_run.yml`); se
+  fallisce, interrompere proposte e riportare diagnostica.
+- Endpoint IPv4-only: preferire NAT64/DNS64 al gateway (Tier 3); fallback
+  eccezione `egress-only`. ICMPv6 (ND 133-136, Packet Too Big 2,
+  unreachable/time-exceeded/parameter-problem) obbligatorio: non bloccarlo mai
+  nel template nftables opt-in.
 
-## 5. Firewall: NESSUN filtro host, solo router upstream (Tier 3)
+## 5. Verifiche read-only
 
-- **Host Debian senza firewall/ACL custom:** non applicare nftables, `table inet organic_docker`, regole `DOCKER-USER` o default-drop host. `config/nftables/organic-docker.nft.example` è volutamente vuoto/non applicabile. Docker mantiene le proprie regole interne (`iptables-nft`/`ip6tables-nft`) per l'isolamento delle reti, in particolare `internal` (`internal: true`).
-- **Router upstream è l'unico firewall:** ingress ed egress per `edge` sono interamente decisi dalle regole del router (OPNsense/WireGuard/LAN): rotta statica per la subnet edge verso l'IPv6 dell'host Docker, Pass/Block secondo policy operatore, `AllowedIPs` WireGuard con subnet edge, nessun NAT66. L'host non filtra: qualunque flusso consentito dal router viene inoltrato.
-- Verificare read-only: `sysctl net.ipv6.conf.all.forwarding` (`1`), `ip -6 route`, `docker network inspect edge/internal` (`gateway_mode_ipv6=routed`, `internal=true`), assenza di regole host custom in `nft list ruleset`; dettagli `docs/network-ipv6-only.md`.
-- Ogni modifica firewall/router/rete (OPNsense, WireGuard, sysctl forwarding) è Tier 3: l'agente può solo leggere e riportare anomalie in report runtime/riepilogo.
+`playbooks/drift.yml`, `playbooks/audit_snapshot.yml`, `tools/validate_repo.py`:
+`sysctl net.ipv6.conf.all.forwarding`, `ip -6 route`, `ss -6/-4 -tulpn`,
+`docker network inspect edge/internal`, `nft list ruleset` (nessun filtro host
+custom con policy `none`). Ogni anomalia va nel report runtime/riepilogo; mai
+correzione diretta dall'agente.
