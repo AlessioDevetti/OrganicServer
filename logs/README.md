@@ -1,5 +1,5 @@
 # logs/
 
-Note post-mortem e milestone di manutenzione.
+Note post-mortem e milestone di manutenzione (non dati runtime dell'agente).
 
-Il log operativo cronologico delle sessioni agentiche resta in `.ai/REPORT.md`; questa directory ospita solo approfondimenti e allegati.
+I report giornalieri e di audit dell'agente sono output runtime **non fidati** in `$ORGANIC_RUNTIME_DIR/reports/` (default `/var/lib/organic-server/runtime/reports`, in locale `runtime/reports`), ignorati da Git e ruotati da `scripts/prune-runtime.sh`. Lo storico pre-refactoring è in `.ai/REPORT.md` (normativo read-only).

@@ -1,6 +1,6 @@
 {
   "ipv6": true,
-  "fixed-cidr-v6": "fd00:dead:beef:10::/64",
+  "fixed-cidr-v6": "2001:db8:10::/64",
   "ip6tables": true,
   "experimental": false,
   "log-driver": "json-file",
@@ -9,8 +9,5 @@
     "max-file": "3"
   },
   "live-restore": true,
-  "no-new-privileges": true,
-  "default-address-pools": [
-    { "base": "172.19.0.0/16", "size": 24 }
-  ]
+  "no-new-privileges": true
 }

@@ -4,14 +4,25 @@
 .env
 .env.*
 !.env.example
+!.env.*.example
 
-# Chiavi private, certificati e token
+# Chiavi private, certificati, token e file SOPS in chiaro
 *.pem
 *.key
 *.age
 *.p12
 *.pfx
 secrets/
+*.secret
+notify.env
+
+# ------------------------------------------------------------------
+# Dati runtime/output dell'agente (NON FIDATI, regenerabili)
+# La cartella runtime/ contiene solo il README versionato; snapshot,
+# report e bozze restano fuori da Git (o in /var/lib/organic-server).
+# ------------------------------------------------------------------
+runtime/*
+!runtime/README.md
 
 # ------------------------------------------------------------------
 # Volumi dati locali, backup e file temporanei
@@ -21,4 +32,5 @@ backups/
 .backups/
 *.bak
 *.tmp
+*.log
 .DS_Store

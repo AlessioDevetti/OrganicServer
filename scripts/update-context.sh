@@ -1,18 +1,23 @@
 #!/usr/bin/env bash
 set -euo pipefail
 # ======================================================================
-# OrganicServer — raccolta stato read-only (Tier 1)
+# OrganicServer — update-context.sh (read-only, Tier 1)
 #
-# Rigenera .ai/CONTEXT.md da dati reali raccolti in sola lettura.
-# Architettura dual-stack (IPv4 + IPv6).
+# Rigenera un contesto runtime in $ORGANIC_RUNTIME_DIR/context.md da dati
+# reali raccolti in sola lettura. NON scrive più in .ai/ (normativo,
+# read-only): l'output è dato runtime non fidato.
+# Architettura di default IPv6-only (dual-stack solo con eccezione).
 #
 # Vincolo di sicurezza: NON legge né scrive MAI le variabili d'ambiente
 # dei container (Config.Env), che possono contenere segreti.
+#
+# Exit code: 0 = OK, 1 = errore IO.
 # ======================================================================
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
-OUT=".ai/CONTEXT.md"
+RUNTIME_DIR="${ORGANIC_RUNTIME_DIR:-$REPO_ROOT/runtime}"
+OUT="${1:-$RUNTIME_DIR/context.md}"
 TS="$(date -u +'%Y-%m-%d %H:%M')"
 
 host="$(hostname 2>/dev/null || echo 'unavailable')"
@@ -24,7 +29,6 @@ if command -v docker >/dev/null 2>&1; then
   docker_ver="$(docker version --format '{{.Server.Version}}' 2>/dev/null || echo 'daemon unreachable')"
 fi
 
-# Reti: nome, subnet IPv4+IPv6 con gateway, internal. Mai Config.Env.
 net_rows=""
 if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
   for n in edge internal; do
@@ -35,7 +39,6 @@ if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
   done
 fi
 
-# Container: nome, immagine, IPv4, IPv6, porte. Mai Config.Env.
 ctr_rows=""
 if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
   mapfile -t cids < <(docker ps -q 2>/dev/null || true)
@@ -43,18 +46,21 @@ if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
     [ -z "${cid:-}" ] && continue
     name="$(docker inspect --format '{{.Name}}' "$cid" 2>/dev/null | sed 's#^/##')"
     img="$(docker inspect --format '{{.Config.Image}}' "$cid" 2>/dev/null)"
-    ip4="$(docker inspect --format '{{range $k,$v := .NetworkSettings.Networks}}{{$v.IPAddress}} {{end}}' "$cid" 2>/dev/null)"
     ip6="$(docker inspect --format '{{range $k,$v := .NetworkSettings.Networks}}{{$v.GlobalIPv6Address}} {{end}}' "$cid" 2>/dev/null)"
     ports="$(docker inspect --format '{{json .NetworkSettings.Ports}}' "$cid" 2>/dev/null)"
-    ctr_rows="${ctr_rows}| ${name} | ${img} | ${ip4} | ${ip6} | ${ports} |\n"
+    ctr_rows="${ctr_rows}| ${name} | ${img} | ${ip6} | ${ports} |\n"
   done
 fi
 
+mkdir -p "$(dirname "$OUT")"
+tmp="${OUT}.tmp.$$"
+trap 'rm -f "$tmp"' EXIT INT TERM
 {
   cat <<EOF
-# CONTEXT.md — Stato corrente del sistema
+# Runtime context (DATI NON FIDATI — generato in sola lettura)
 
-> Snapshot **fattuale** generato da \`scripts/update-context.sh\` il ${TS} UTC.
+> Snapshot runtime generato da \`scripts/update-context.sh\` il ${TS} UTC.
+> Non modificare né committare in .ai/: è dato runtime troncato e non fidato.
 > Nessuna variabile d'ambiente di container (\`Config.Env\`) viene letta o scritta.
 
 | Campo | Valore |
@@ -65,9 +71,9 @@ fi
 | Kernel | ${kernel} |
 | Docker Engine | ${docker_ver} |
 
-## Reti Docker (dual-stack)
+## Reti Docker (default IPv6-only)
 
-| Nome rete | Subnet (IPv4 + IPv6) | Internal |
+| Nome rete | Subnet (IPv6, salvo eccezione dual-stack) | Internal |
 | :--- | :--- | :--- |
 EOF
   if [ -n "$net_rows" ]; then printf '%b' "$net_rows"; else printf '| (nessuna rete raccolta) | — | — |\n'; fi
@@ -76,10 +82,12 @@ EOF
 
 ## Stack e Container Attivi
 
-| Stack | Servizio | Immagine | IPv4 | IPv6 | Porte |
-| :--- | :--- | :--- | :--- | :--- | :--- |
+| Stack | Servizio | Immagine | IPv6 | Porte |
+| :--- | :--- | :--- | :--- | :--- |
 EOF
-  if [ -n "$ctr_rows" ]; then printf '%b' "$ctr_rows"; else printf '| — | — | — | nessun container attivo | — | — |\n'; fi
-} > "$OUT"
+  if [ -n "$ctr_rows" ]; then printf '%b' "$ctr_rows"; else printf '| — | — | — | nessun container attivo | — |\n'; fi
+} > "$tmp"
+mv "$tmp" "$OUT"
+trap - EXIT INT TERM
 
 printf 'update-context: scritto %s\n' "$OUT"

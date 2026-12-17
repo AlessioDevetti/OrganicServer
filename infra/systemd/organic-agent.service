@@ -1,0 +1,44 @@
+[Unit]
+Description=OrganicServer daily agent run (GitOps proposal, read-only checks + PR)
+Documentation=file:///opt/organic-server/README.md
+Wants=network-online.target
+After=network-online.target docker.service
+OnFailure=organic-notify-failure@%n.service
+# Timer 06:00: vedi organic-agent.timer. Dead man's switch esterno in docs/.
+# Target: Debian (systemd). Exit 75 (LLM non disponibile oltre soglia, solo se
+# notify-failure.sh fallisce) NON è trattato come successo: attiva OnFailure=.
+
+[Service]
+Type=oneshot
+User=organic-agent
+Group=organic-agent
+WorkingDirectory=/opt/organic-server
+EnvironmentFile=-/etc/organic-server/agent.env
+ExecStart=/opt/organic-server/scripts/run-agent-daily.sh
+TimeoutStopSec=60
+KillMode=mixed
+KillSignal=SIGTERM
+
+# --- Hardening --------------------------------------------------------
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+RestrictSUIDSGID=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+UMask=0077
+# Unica area scrivibile: runtime + worktree Git dell'agente.
+# I file normativi in /opt/organic-server (.ai/, scripts/, network-policy.yml)
+# sono root-owned 0644 e restano read-only.
+ReadWritePaths=/var/lib/organic-server

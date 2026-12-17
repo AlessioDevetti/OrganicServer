@@ -1,17 +1,98 @@
 #!/usr/sbin/nft -f
-# OrganicServer - nftables baseline for dual-stack Docker workloads (IPv4+IPv6).
+# OrganicServer - nftables baseline IPv6-only (default, no NAT).
 #
+# Target: Debian (nftables nativo + Docker con backend iptables-nft /
+# ip6tables-nft, catene DOCKER-USER in table ip filter e ip6 filter).
 # TIER 3: human operator only. The agent must never load or modify this file
 # on the host; it may only read the active ruleset and report.
 #
-# Review and adapt before applying:
+# Modello di default:
+#   - IPv6-only senza NAT: nessun NAT66, nessun masquerade IPv4;
+#   - default-deny SIMMETRICO su IPv4 e IPv6 verso i container backend;
+#   - solo il reverse proxy espone porte IPv6 esplicite;
+#   - backend `internal` (br-internal) non raggiungibile dall'esterno;
+#   - IPv4 in ingresso ammesso SOLO per una eccezione `dual-stack` con
+#     scope `ingress-and-egress` approvata in network-policy.yml su main.
+#
+# Compatibilità Debian / Docker (verificare prima di applicare):
+#   - Docker su Debian usa di norma iptables-nft/ip6tables-nft (backend nft):
+#     controllare con `iptables-nft -V` e `update-alternatives --display iptables`.
+#   - Docker crea le tabelle `ip filter` e `ip6 filter` con le catene
+#     `DOCKER`, `DOCKER-USER`, `DOCKER-ISOLATION-STAGE-*`.
+#   - Le regole di filtro del traffico forwarded verso i container vanno
+#     messe nelle catene `DOCKER-USER` di ENTRAMBE le tabelle (`ip filter`
+#     e `ip6 filter`), che vengono attraversate PRIMA delle regole di
+#     pubblicazione di Docker. Il file applica un default-drop esplicito
+#     simmetrico in entrambe le catene, dopo `established,related`,
+#     l'egress da `br-edge` e le eccezioni esplicite.
+#   - ORDINE DI CARICAMENTO RISPETTO A DOCKER: applicare SOLO DOPO che
+#     Docker è avviato (`systemctl is-active docker`) e ha creato le tabelle
+#     `ip filter`/`ip6 filter` con le catene `DOCKER-USER`. I comandi
+#     `flush chain ip filter DOCKER-USER` e `flush chain ip6 filter DOCKER-USER`
+#     FALLISCONO se le catene non esistono ancora (es. eseguiti al boot prima
+#     di docker.service). Per un'applicazione automatica al boot usare una
+#     unit oneshot con `After=docker.service`/`Requires=docker.service`, mai
+#     uno script eseguito prima dell'avvio di Docker.
+#   - Se si usa `nft -f` senza flush, le regole verrebbero accodate DOPO il
+#     RETURN di Docker e non avrebbero effetto.
+#
+# Review and adapt before applying (Tier 3):
+#   systemctl is-active docker
 #   nft -c -f config/nftables/organic-docker.nft.example
 #   nft -f  config/nftables/organic-docker.nft.example
-#
-# Docker installs its own NAT/filter chains. This table is an independent
-# baseline; a drop policy on `forward` can interfere with Docker forwarding,
-# so validate compatibility during a maintenance window before rollout.
+#   nft list ruleset
+#   iptables-nft -S DOCKER-USER
+#   ip6tables-nft -S DOCKER-USER
 
+# --- Catene Docker DOCKER-USER (iptables-nft / ip6tables-nft) ---------
+# PREREQUISITO: docker.service attivo e catene DOCKER-USER già create da
+# Docker; altrimenti `flush chain` fallisce con "No such file or directory".
+flush chain ip filter DOCKER-USER
+flush chain ip6 filter DOCKER-USER
+
+# IPv4 forwarding verso i container: default drop.
+# Ammessi: established/related, egress dal bridge edge (necessario per
+# eventuali eccezioni egress-only IPv4 su reti abilitate) e soli ingressi
+# IPv4 esplicitamente approvati (scope ingress-and-egress).
+table ip filter {
+    chain DOCKER-USER {
+        ct state established,related accept
+        iifname "br-edge" accept
+
+        # Esempio eccezione dual-stack approvata (sostituire placeholder
+        # con indirizzo reale documentato in .ai/CONTEXT.md):
+        # ip daddr <REVERSE_PROXY_V4> tcp dport { 80, 443 } accept
+
+        drop
+    }
+}
+
+# IPv6 forwarding verso i container: default drop simmetrico.
+# Ammessi: established/related, ICMPv6 essenziale (ND/RA/PTB), egress
+# dal bridge edge, e solo il reverse proxy IPv6 su porte esplicite.
+# Il backend `internal` resta negato dal drop finale (nessuna eccezione).
+table ip6 filter {
+    chain DOCKER-USER {
+        ct state established,related accept
+        icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert, packet-too-big, destination-unreachable, time-exceeded, parameter-problem } accept
+        iifname "br-edge" accept
+
+        # Reverse proxy IPv6: uncomment and replace placeholders from
+        # .ai/CONTEXT.md; keep only explicit (address, port) pairs.
+        # ip6 daddr <REVERSE_PROXY_V6> tcp dport { 80, 443 } accept
+
+        # Backend `internal` IPv6: esplicitamente negato (oltre al default
+        # drop finale); nessuna regola di ingresso deve essere aggiunta qui.
+        # ip6 daddr <BACKEND_INTERNAL_V6_SUBNET> drop
+
+        drop
+    }
+}
+
+# --- Baseline host nativo (nftables inet) -----------------------------
+# Policy drop su input e forward per ENTRAMBE le famiglie. Le regole
+# DOCKER-USER sopra sono il punto di applicazione per il traffico
+# forwarded/pubblicato dei container; questa tabella e' la baseline host.
 table inet organic_docker {
     chain input {
         type filter hook input priority filter; policy drop;
@@ -20,19 +101,15 @@ table inet organic_docker {
         ct state established,related accept
         ct state invalid drop
 
-        # Essential ICMPv6: Neighbor Discovery, Router Advertisement, PMTUD.
-        # Never drop these types: IPv6 breaks without them.
+        # ICMPv6 essenziale: Neighbor Discovery, Router Advertisement, PMTUD.
         icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert, packet-too-big, destination-unreachable, time-exceeded, parameter-problem } accept
-
-        # Diagnostics: rate-limited echo request (IPv6 + IPv4).
         icmpv6 type echo-request limit rate 10/second burst 20 packets accept
-        icmp type { echo-request, destination-unreachable, time-exceeded, parameter-problem } limit rate 10/second burst 20 packets accept
 
-        # Management access is host-specific. Add explicit rules only after
-        # confirming the SSH port and source prefixes in .ai/CONTEXT.md.
-        # Examples (do not enable verbatim):
-        #   tcp dport 22 ip  saddr <MGMT_PREFIX_V4> accept
-        #   tcp dport 22 ip6 saddr <MGMT_PREFIX_V6> accept
+        # Management access (SSH) IPv6, prefissi espliciti documentati.
+        # tcp dport 22 ip6 saddr <MGMT_PREFIX_V6> accept
+
+        # Reverse proxy published ports, IPv6 only (sostituire placeholder).
+        # ip6 daddr <REVERSE_PROXY_V6> tcp dport { 80, 443 } accept
     }
 
     chain forward {
@@ -41,22 +118,21 @@ table inet organic_docker {
         ct state established,related accept
         ct state invalid drop
 
+        # ICMPv6 essenziale anche sul forwarding.
         icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert, packet-too-big, destination-unreachable, time-exceeded, parameter-problem } accept
         icmpv6 type echo-request limit rate 10/second burst 20 packets accept
         icmp type { echo-request, destination-unreachable, time-exceeded, parameter-problem } limit rate 10/second burst 20 packets accept
 
-        # Egress from the exposed network (IPv4 NAT + IPv6 native both leave here).
-        # The `internal` network has no route to the outside, so it needs no rule.
+        # Egress IPv6 nativo dai container esposti su edge.
         iifname "br-edge" accept
 
-        # Inbound traffic to exposed containers on `edge`.
-        # Authorize only explicit (container address, port) pairs taken from
-        # .ai/CONTEXT.md; never open a whole subnet or a port range.
-        # Examples (replace placeholders, do not copy verbatim):
-        #   ip  daddr 172.20.0.20          tcp dport 443 accept
-        #   ip6 daddr fd00:dead:beef:20::20 tcp dport 443 accept
+        # Ingress esterno IPv6 solo verso reverse proxy su porte esplicite:
+        # ip6 daddr <REVERSE_PROXY_V6> tcp dport { 80, 443 } accept
 
-        # Reverse proxy -> backend on `internal` follows the edge egress
-        # rule above; responses are covered by established,related.
+        # Default-deny esplicito verso backend `internal` per ENTRAMBE le
+        # famiglie (in aggiunta alla policy drop): sostituire i placeholder
+        # con subnet/indirizzi reali da .ai/CONTEXT.md prima di applicare.
+        # ip6 daddr <BACKEND_INTERNAL_V6_SUBNET> drop
+        # ip  daddr <BACKEND_INTERNAL_V4_SUBNET> drop
     }
 }

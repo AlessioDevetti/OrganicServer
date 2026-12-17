@@ -1,11 +1,12 @@
 # ==================================================================
-# OrganicServer — stack pilota whoami (dual-stack)
+# OrganicServer — stack pilota whoami (IPv6-only, default policy)
 #
-# Servizio HTTP minimale per validare la rete edge (dual-stack) e il
+# Servizio HTTP minimale per validare la rete edge IPv6-only e il
 # baseline hardened. Derivato da stacks/_template/compose.yml.
 #
 # Nessuna porta pubblicata sull'host: il container è raggiungibile solo
-# sulla rete edge agli indirizzi statici 172.20.0.20 / fd00:dead:beef:20::20.
+# sulla rete edge all'indirizzo statico IPv6 2001:db8:20::20 (placeholder
+# RFC 3849, da sostituire con il prefisso provider in produzione).
 # ==================================================================
 
 name: whoami
@@ -43,21 +44,21 @@ services:
       - path: /etc/organic-server/secrets/whoami.env
         required: false
 
-    # Solo edge: indirizzi deterministici nel range degli edge services
-    # (.20 / ::20), registrati in .ai/CONTEXT.md.
+    # Solo edge: indirizzo IPv6 deterministico nel range degli edge
+    # services (::20), registrato in .ai/CONTEXT.md. Nessun IPv4:
+    # default_stack ipv6-only senza eccezione dual-stack approvata.
     networks:
       edge:
-        ipv4_address: "172.20.0.20"
-        ipv6_address: "fd00:dead:beef:20::20"
+        ipv6_address: "2001:db8:20::20"
 
     expose:
       - "8080"
 
     # traefik/whoami è un'immagine scratch: non contiene shell, curl o
     # wget, quindi un healthcheck exec fallirebbe sempre. L'endpoint
-    # /health viene interrogato dall'esterno (RUNBOOK §3.4); il controllo
-    # Docker è disabilitato esplicitamente invece di dichiarare un test
-    # che non può essere eseguito.
+    # /health viene interrogato dall'esterno su IPv6 (.ai/RUNBOOK.md);
+    # il controllo Docker è disabilitato esplicitamente invece di
+    # dichiarare un test che non può essere eseguito.
     healthcheck:
       disable: true
 
