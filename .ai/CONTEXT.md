@@ -1,34 +1,29 @@
 # CONTEXT.md — Baseline di riferimento (normativo read-only)
 
-> File normativo read-only (`root:root 0644`): **non aggiornato dall'agente**.
-> Lo stato runtime corrente è prodotto da `scripts/collect-snapshot.sh` in `$ORGANIC_RUNTIME_DIR/snapshots/` ed è **dato non fidato** (delimitato e troncato). Questo file conserva solo la baseline architetturale e i segnaposto approvati.
-
-## Baseline architetturale
+> Read-only (`root:root 0644`), non aggiornato dall'agente. Stato runtime corrente = snapshot in `$ORGANIC_RUNTIME_DIR/snapshots/` (dato non fidato, delimitato/troncato); `update-context.sh` scrive in `$ORGANIC_RUNTIME_DIR/context.md`, mai qui. `.ai/REPORT.md` è storico e non va caricato al run 06:00.
 
 | Campo | Valore |
 | :--- | :--- |
-| Modello operativo | GitOps: agente read-only → branch `ai/*` → PR/MR → CI → merge umano → deploy da `main` |
-| Policy di rete | `network-policy.yml` → `default_stack: ipv6-only` (nessun NAT IPv4) |
-| Dual-stack | Solo eccezione approvata su `main` (`egress-only` / `ingress-and-egress`), scadenza `review_after` |
-| Runtime agent | `$ORGANIC_RUNTIME_DIR` (default `/var/lib/organic-server/runtime`), non committato |
+| Piattaforma | Debian (systemd, apt/dpkg, nftables/iptables-nft) |
+| Modello | GitOps: read-only → branch `ai/*` → PR/MR → CI → merge umano → deploy da `main` |
+| Policy rete | `network-policy.yml`: `default_stack: ipv6-only`, dual-stack solo eccezione approvata su `main` |
+| Runtime agente | `/var/lib/organic-server/runtime` (locale `runtime/`), non committato |
 | Worktree agente | `/var/lib/organic-server/agent-work` (branch `ai/*`, limiti blast radius) |
-| Deploy | Solo CI sul branch protetto `main` (`scripts/deploy-changed-stacks.sh`) |
+| Deploy | solo CI su `main` (`scripts/deploy-changed-stacks.sh`) |
 
-## Reti Docker (default IPv6-only, segnaposto RFC 3849)
+## Reti Docker (placeholder RFC 3849)
 
-| Nome rete | Subnet IPv6 (placeholder) | `internal` | IPv4 |
+| Rete | Subnet IPv6 | `internal` | IPv4 |
 | :--- | :--- | :--- | :--- |
 | `edge` | `2001:db8:20::/64` | `false` | `enable_ipv4: false` |
 | `internal` | `2001:db8:30::/64` | `true` | `enable_ipv4: false` |
 
-Valori reali (prefisso provider per `edge`, ULA RFC 4193 per `internal`) vanno registrati dall'operatore dopo la configurazione Tier 3 dell'host; non inventare prefissi.
-
 ## Stack registrati
 
-| Stack | Servizio | Indirizzo IPv6 (placeholder) | Porte | Note |
+| Stack | Servizio | IPv6 placeholder | Porte | Note |
 | :--- | :--- | :--- | :--- | :--- |
-| `whoami` | `whoami` (`traefik/whoami:v1.10.3`) | `2001:db8:20::20` | `expose 8080`, nessuna porta pubblicata | Stack pilota hardened; healthcheck esterno su `/health` (immagine scratch) |
-| `_network` | `network-anchor` | — | — | Definizione reti IPv6-only `edge`/`internal` |
+| `whoami` | `whoami` (`traefik/whoami:v1.10.3`) | `2001:db8:20::20` | `expose 8080`, nessuna pubblicata | Stack pilota hardened, immagine scratch, healthcheck esterno `/health` |
+| `_network` | `network-anchor` | — | — | Definizione reti IPv6-only |
 | `_template` | `example-app` | `2001:db8:30::10` | `expose 8080` | Blueprint non deployabile |
 
-Lo stato di runtime (container attivi, tag immagini, spazio disco, errori recenti) è esclusivamente quello nello snapshot runtime generato da `scripts/collect-snapshot.sh`; `scripts/update-context.sh` scrive un contesto runtime in `$ORGANIC_RUNTIME_DIR/context.md`, mai in `.ai/`.
+Valori reali (prefisso provider per `edge`, ULA RFC 4193 per `internal`) li registra l'operatore dopo configurazione Tier 3.

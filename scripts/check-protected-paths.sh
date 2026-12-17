@@ -3,20 +3,26 @@ set -euo pipefail
 # ======================================================================
 # OrganicServer — check-protected-paths.sh
 #
-# Impedisce ai branch dell'agente (default: ai/*) di modificare file
-# protetti: pipeline CI, CODEOWNERS, scripts/, network-policy.yml,
-# istruzioni normative .ai/, configurazioni Tier 3 (SSH, firewall,
-# kernel, partizioni, unit systemd).
+# Impedisce agli attori agente di modificare file protetti: pipeline CI,
+# CODEOWNERS, scripts/, network-policy.yml, istruzioni normative .ai/,
+# configurazioni Tier 3 (SSH, firewall, kernel, partizioni, unit systemd).
 #
-# Applica inoltre un limite di blast radius sui branch ai/*:
+# Attore agente = branch che matcha AGENT_BRANCH_PATTERN (default ^ai/)
+#   OPPURE actor (--actor / GITHUB_ACTOR) che matcha AGENT_ACTOR_PATTERN
+#   (default: token bot/agent/ai; case-insensitive). Il controllo actor
+#   blocca un bot anche se apre una PR da un branch con nome diverso da ai/*.
+#
+# Applica inoltre un limite di blast radius sugli attori agente:
 #   max file modificati (default 10, env MAX_CHANGED_FILES)
 #   max stack impattati (default 2,  env MAX_CHANGED_STACKS)
 #
 # Uso:
 #   scripts/check-protected-paths.sh [--base <ref>] [--head <ref>]
-#                                    [--head-branch <nome>]
+#                                    [--head-branch <nome>] [--actor <login>]
 # Default: base = origin/main (fallback main), head = HEAD,
-#          head-branch = branch corrente (o --head-branch).
+#          head-branch = branch corrente (o --head-branch),
+#          actor = $GITHUB_ACTOR se impostato.
+# Env: AGENT_ACTOR_PATTERN (default regex bot|agent|ai come token).
 #
 # Exit code: 0 = OK, 1 = violazione, 2 = errore d'uso/git.
 # ======================================================================
@@ -27,12 +33,14 @@ cd "$REPO_ROOT"
 BASE="${BASE_REF:-}"
 HEAD_REF="${HEAD_REF:-HEAD}"
 HEAD_BRANCH="${HEAD_BRANCH:-}"
+ACTOR="${GITHUB_ACTOR:-}"
 AGENT_PATTERN="${AGENT_BRANCH_PATTERN:-^ai/}"
+AGENT_ACTOR_PATTERN="${AGENT_ACTOR_PATTERN:-(^|[^a-z0-9])(bot|agent|ai)([^a-z0-9]|$)}"
 MAX_CHANGED_FILES="${MAX_CHANGED_FILES:-10}"
 MAX_CHANGED_STACKS="${MAX_CHANGED_STACKS:-2}"
 
 usage() {
-  sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 while [ "$#" -gt 0 ]; do
@@ -40,6 +48,7 @@ while [ "$#" -gt 0 ]; do
     --base) [ "$#" -ge 2 ] || { echo "check-protected-paths: --base richiede un valore" >&2; exit 2; }; BASE="$2"; shift 2 ;;
     --head) [ "$#" -ge 2 ] || { echo "check-protected-paths: --head richiede un valore" >&2; exit 2; }; HEAD_REF="$2"; shift 2 ;;
     --head-branch) [ "$#" -ge 2 ] || { echo "check-protected-paths: --head-branch richiede un valore" >&2; exit 2; }; HEAD_BRANCH="$2"; shift 2 ;;
+    --actor) [ "$#" -ge 2 ] || { echo "check-protected-paths: --actor richiede un valore" >&2; exit 2; }; ACTOR="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "check-protected-paths: argomento sconosciuto: $1" >&2; exit 2 ;;
   esac
@@ -78,8 +87,16 @@ if [ -z "$changed_list" ]; then
   exit 0
 fi
 
-if ! printf '%s\n' "$HEAD_BRANCH" | grep -Eq "$AGENT_PATTERN"; then
-  echo "check-protected-paths: branch '$HEAD_BRANCH' non è un branch agente ($AGENT_PATTERN): solo informativo"
+IS_AGENT_BRANCH=0
+IS_AGENT_ACTOR=0
+if printf '%s\n' "$HEAD_BRANCH" | grep -Eq "$AGENT_PATTERN"; then
+  IS_AGENT_BRANCH=1
+fi
+if [ -n "$ACTOR" ] && printf '%s\n' "$ACTOR" | grep -Eiq "$AGENT_ACTOR_PATTERN"; then
+  IS_AGENT_ACTOR=1
+fi
+if [ "$IS_AGENT_BRANCH" -eq 0 ] && [ "$IS_AGENT_ACTOR" -eq 0 ]; then
+  echo "check-protected-paths: branch '$HEAD_BRANCH' e actor '${ACTOR:-<nessuno>}' non agent: solo informativo"
   printf '%s\n' "$changed_list" | sed 's/^/  modified: /'
   exit 0
 fi
@@ -104,11 +121,16 @@ is_protected() {
   esac
 }
 
-echo "check-protected-paths: branch agente '$HEAD_BRANCH' (base $MERGE_BASE, head $HEAD_REF)"
+AGENT_REASON="branch '$HEAD_BRANCH'"
+[ "$IS_AGENT_BRANCH" -eq 1 ] || AGENT_REASON="actor '$ACTOR'"
+if [ "$IS_AGENT_BRANCH" -eq 1 ] && [ "$IS_AGENT_ACTOR" -eq 1 ]; then
+  AGENT_REASON="branch '$HEAD_BRANCH' + actor '$ACTOR'"
+fi
+echo "check-protected-paths: attore agente rilevato ($AGENT_REASON) (base $MERGE_BASE, head $HEAD_REF)"
 while IFS= read -r path; do
   [ -n "$path" ] || continue
   if is_protected "$path"; then
-    echo "PROTECTED-PATH-VIOLATION: $path non può essere modificato da un branch ai/*" >&2
+    echo "PROTECTED-PATH-VIOLATION: $path non può essere modificato da un attore agente ($AGENT_REASON)" >&2
     VIOLATIONS=$((VIOLATIONS + 1))
   fi
 done <<EOF
@@ -132,7 +154,7 @@ fi
 # perimetro vengono segnalati come violazione di blast radius.
 out_of_scope="$(printf '%s\n' "$changed_list" | grep -vE '^stacks/' || true)"
 if [ -n "$out_of_scope" ]; then
-  echo "BLAST-RADIUS-VIOLATION: branch ai/* limitato a stacks/, file fuori perimetro:" >&2
+  echo "BLAST-RADIUS-VIOLATION: attore agente limitato a stacks/, file fuori perimetro:" >&2
   printf '%s\n' "$out_of_scope" | sed 's/^/  /' >&2
   VIOLATIONS=$((VIOLATIONS + 1))
 fi

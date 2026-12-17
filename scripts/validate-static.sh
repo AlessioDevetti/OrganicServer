@@ -7,12 +7,14 @@ set -euo pipefail
 #   1. bash -n sugli script
 #   2. shellcheck (se presente)
 #   3. docker compose -f ... config --quiet (se Docker Compose presente)
-#   4. systemd-analyze verify sulle unit (se presente)
+#   4. systemd-analyze verify sulle unit (se presente; path/utenti Debian normalizzati)
 #   5. immagini pinnate (no :latest / tag mobili / tag mancante)
 #   6. scansione segreti: gitleaks (se presente) + pattern minimi
 #   7. scansione IP non documentali in code/config
 #   8. daemon.json.example: JSON valido, IPv6/ip6tables attivi, no pool IPv4
-#   9. prompt-bloat: soglia su AGENTS.md + .ai/ (byte, righe, token stimati)
+#   9. prompt-bloat: due misure separate (byte/righe/token stimati):
+#      (a) intera .ai/ storico incluso; (b) set minimo caricato 06:00
+#      (AGENTS.md + CONTEXT/NETWORK/QUEUE/RUNBOOK + prompts, escluso REPORT.md)
 #  10. line endings: nessun file tracciato con CRLF nel working tree
 #
 # Uso:
@@ -125,19 +127,28 @@ if command -v systemd-analyze >/dev/null 2>&1; then
     skip "nessuna unit in infra/systemd/"
   else
     unit_tmp="$(mktemp -d 2>/dev/null || mktemp -d -t organic-units)"
+    mkdir -p "$unit_tmp/var-lib"
+    tmp_units=()
     for u in "${unit_files[@]}"; do
-      # Verifica sintassi/direttive con path del repository rimappati, così
-      # non fallisce per ExecStart assente in CI. Le unit reali restano
-      # installate dall'operatore in /etc/systemd/system.
+      # Verifica sintassi/direttive normalizzando path, utente/gruppo e
+      # OnFailure specifici dell'host Debian, così non fallisce su CI/altri
+      # ambienti. Le unit reali restano installate dall'operatore in
+      # /etc/systemd/system su Debian.
       tmp_unit="$unit_tmp/$(basename "$u")"
-      sed "s#/opt/organic-server#$REPO_ROOT#g" "$u" > "$tmp_unit"
-      if systemd-analyze verify "$tmp_unit" >/dev/null 2>&1; then
-        pass "systemd-analyze verify $u"
-      else
-        fail "systemd-analyze verify $u"
-        systemd-analyze verify "$tmp_unit" >&2 || true
-      fi
+      sed -e "s#/opt/organic-server#$REPO_ROOT#g" \
+          -e "s#/var/lib/organic-server#$unit_tmp/var-lib#g" \
+          -e 's/^User=organic-agent$/User=nobody/' \
+          -e 's/^Group=organic-agent$/Group=nogroup/' \
+          -e 's/^OnFailure=.*$/# OnFailure omitted in offline verify/' \
+          "$u" > "$tmp_unit"
+      tmp_units+=("$tmp_unit")
     done
+    if systemd-analyze verify "${tmp_units[@]}" >/dev/null 2>&1; then
+      pass "systemd-analyze verify (${#unit_files[@]} unit)"
+    else
+      fail "systemd-analyze verify (${#unit_files[@]} unit)"
+      systemd-analyze verify "${tmp_units[@]}" >&2 || true
+    fi
     rm -rf "$unit_tmp"
   fi
 else
@@ -287,27 +298,42 @@ else
   fail "$DAEMON_JSON assente"
 fi
 
-echo "== 9. Prompt bloat in .ai/ =="
-ai_files=( AGENTS.md )
-for f in .ai/*.md .ai/prompts/*.md; do
-  [ -f "$f" ] && ai_files+=("$f")
-done
-total_bytes=0
-total_lines=0
-for f in "${ai_files[@]}"; do
-  if [ -f "$f" ]; then
+echo "== 9. Prompt bloat: .ai/ completo vs set 06:00 =="
+measure_ai_set() {
+  local f b l
+  MEASURE_COUNT=0; MEASURE_BYTES=0; MEASURE_LINES=0
+  for f in "$@"; do
+    [ -f "$f" ] || continue
     b="$(wc -c < "$f" | tr -d ' ')"
     l="$(wc -l < "$f" | tr -d ' ')"
-    total_bytes=$((total_bytes + b))
-    total_lines=$((total_lines + l))
-  fi
-done
-est_tokens=$(( (total_bytes + 3) / 4 ))
-echo "prompt-bloat: ${#ai_files[@]} file, ${total_bytes} byte, ${total_lines} righe, ~${est_tokens} token (limiti: ${AI_MAX_BYTES} byte / ${AI_MAX_LINES} righe / ${AI_MAX_TOKENS} token)"
-if [ "$total_bytes" -gt "$AI_MAX_BYTES" ]; then fail "prompt bloat: byte $total_bytes > $AI_MAX_BYTES"; fi
-if [ "$total_lines" -gt "$AI_MAX_LINES" ]; then fail "prompt bloat: righe $total_lines > $AI_MAX_LINES"; fi
-if [ "$est_tokens" -gt "$AI_MAX_TOKENS" ]; then fail "prompt bloat: token stimati $est_tokens > $AI_MAX_TOKENS"; fi
-[ "$FAIL" -eq 0 ] && pass "limiti prompt bloat rispettati" || true
+    MEASURE_COUNT=$((MEASURE_COUNT + 1))
+    MEASURE_BYTES=$((MEASURE_BYTES + b))
+    MEASURE_LINES=$((MEASURE_LINES + l))
+  done
+  MEASURE_TOKENS=$(( (MEASURE_BYTES + 3) / 4 ))
+}
+
+full_ai=( .ai/*.md .ai/prompts/*.md )
+measure_ai_set "${full_ai[@]}"
+full_count=$MEASURE_COUNT; full_bytes=$MEASURE_BYTES; full_lines=$MEASURE_LINES; full_tokens=$MEASURE_TOKENS
+echo "prompt-bloat (a) intera .ai/ (storico REPORT.md incluso): ${full_count} file, ${full_bytes} byte, ${full_lines} righe, ~${full_tokens} token"
+
+daily_ai=( AGENTS.md .ai/CONTEXT.md .ai/NETWORK.md .ai/QUEUE.md .ai/RUNBOOK.md .ai/prompts/*.md )
+measure_ai_set "${daily_ai[@]}"
+daily_count=$MEASURE_COUNT; daily_bytes=$MEASURE_BYTES; daily_lines=$MEASURE_LINES; daily_tokens=$MEASURE_TOKENS
+echo "prompt-bloat (b) set minimo caricato 06:00 (AGENTS.md + CONTEXT/NETWORK/QUEUE/RUNBOOK + prompts; escluso .ai/REPORT.md): ${daily_count} file, ${daily_bytes} byte, ${daily_lines} righe, ~${daily_tokens} token"
+echo "limiti: ${AI_MAX_BYTES} byte / ${AI_MAX_LINES} righe / ${AI_MAX_TOKENS} token"
+
+if [ "$daily_bytes" -gt "$AI_MAX_BYTES" ]; then fail "prompt bloat set giornaliero: byte $daily_bytes > $AI_MAX_BYTES"; fi
+if [ "$daily_lines" -gt "$AI_MAX_LINES" ]; then fail "prompt bloat set giornaliero: righe $daily_lines > $AI_MAX_LINES"; fi
+if [ "$daily_tokens" -gt "$AI_MAX_TOKENS" ]; then fail "prompt bloat set giornaliero: token stimati $daily_tokens > $AI_MAX_TOKENS"; fi
+if [ "$full_bytes" -gt "$AI_MAX_BYTES" ]; then fail "prompt bloat .ai/ completo: byte $full_bytes > $AI_MAX_BYTES"; fi
+if [ "$full_lines" -gt "$AI_MAX_LINES" ]; then fail "prompt bloat .ai/ completo: righe $full_lines > $AI_MAX_LINES"; fi
+if [ "$full_tokens" -gt "$AI_MAX_TOKENS" ]; then fail "prompt bloat .ai/ completo: token stimati $full_tokens > $AI_MAX_TOKENS"; fi
+if [ "$daily_bytes" -le "$AI_MAX_BYTES" ] && [ "$daily_lines" -le "$AI_MAX_LINES" ] && [ "$daily_tokens" -le "$AI_MAX_TOKENS" ] \
+   && [ "$full_bytes" -le "$AI_MAX_BYTES" ] && [ "$full_lines" -le "$AI_MAX_LINES" ] && [ "$full_tokens" -le "$AI_MAX_TOKENS" ]; then
+  pass "limiti prompt bloat rispettati"
+fi
 
 echo "== 10. Line endings LF =="
 if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then

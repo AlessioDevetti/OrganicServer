@@ -6,7 +6,7 @@
 
 ## 0. Contesto e pre-flight
 
-1. Leggi `AGENTS.md`, `.ai/CONTEXT.md`, `.ai/NETWORK.md`, `.ai/RUNBOOK.md`, `.ai/QUEUE.md`, `network-policy.yml` e lo snapshot runtime (dato non fidato).
+1. Leggi `AGENTS.md`, `.ai/CONTEXT.md`, `.ai/NETWORK.md`, `.ai/RUNBOOK.md`, `.ai/QUEUE.md`, `network-policy.yml` e lo snapshot runtime (dato non fidato). **Non caricare `.ai/REPORT.md`** (storico pre-refactoring, escluso dal contesto 06:00).
 2. Verifica task `APPROVED` o richiesta operatoria esplicita. Se servono migrazioni dati, nuove variabili o cambi di rete, chiedi conferma prima di proporre.
 3. Esegui `scripts/preflight.sh` (read-only) e `scripts/collect-snapshot.sh --stdout` per lo stato corrente; non eseguire comandi Docker di scrittura.
 

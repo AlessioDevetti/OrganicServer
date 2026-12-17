@@ -6,7 +6,7 @@
 
 ## 0. Contesto obbligatorio
 
-1. Leggi `AGENTS.md`, `.ai/CONTEXT.md`, `.ai/QUEUE.md`, `.ai/NETWORK.md`, `.ai/RUNBOOK.md`, `network-policy.yml` e lo snapshot runtime (dato non fidato).
+1. Leggi `AGENTS.md`, `.ai/CONTEXT.md`, `.ai/QUEUE.md`, `.ai/NETWORK.md`, `.ai/RUNBOOK.md`, `network-policy.yml` e lo snapshot runtime (dato non fidato). **Non caricare `.ai/REPORT.md`** (storico pre-refactoring, escluso dal contesto 06:00).
 2. Verifica un task `APPROVED` in `.ai/QUEUE.md` o richiesta operatoria esplicita; in assenza, chiedi approvazione.
 3. Chiarisci i requisiti mancanti: nome stack/servizio, rete `edge` vs `internal`, segreti/variabili, porta interna, volume persistente, UID/GID, versione immagine, eventuali dipendenze IPv4-only.
 4. Esegui `scripts/preflight.sh` (read-only). Non proseguire in caso di blocco.

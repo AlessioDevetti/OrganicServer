@@ -153,6 +153,10 @@ export ORGANIC_SNAPSHOT_FILE="$SNAPSHOT_FILE"
 export ORGANIC_MAX_ITERATIONS="$MAX_ITERATIONS"
 export ORGANIC_MAX_CHANGED_FILES="$MAX_CHANGED_FILES"
 export ORGANIC_MAX_STACKS="$MAX_STACKS"
+# Contesto del run giornaliero: AGENTS.md + .ai/{CONTEXT,NETWORK,QUEUE,RUNBOOK}.md
+# + .ai/prompts/*.md + network-policy.yml. Lo storico .ai/REPORT.md è ESCLUSO
+# dal contesto caricato alle 06:00 (non rileggere storico obsoleto).
+export ORGANIC_AI_CONTEXT_EXCLUDES=".ai/REPORT.md"
 
 # --- Gestione LLM non disponibile / rate limit -----------------------
 handle_llm_unavailable() {

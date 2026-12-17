@@ -18,7 +18,7 @@ Configurare una branch protection rule / ruleset per `main`:
 
 - [ ] Creare un account bot dedicato (o GitHub App) distinto dall'operatore.
 - [ ] Token **fine-grained** limitato a questa repository con soli permessi: **Contents: read/write** (push solo su branch `ai/*`), **Pull requests: read/write** (apertura/aggiornamento PR/MR), **Issues: read/write** se previsto per le proposte. Nessun permesso su `main`, workflows, settings, environments, secrets, administration, packages o organization admin.
-- [ ] Configurare una ruleset che impedisca al bot push/merge su `main` e la modifica di `.github/workflows/**`, `CODEOWNERS`, `scripts/**`, `network-policy.yml`, `.ai/**`. In alternativa il token non ha permesso workflows e `check-protected-paths.sh` blocca le modifiche su branch `ai/*`.
+- [ ] Configurare una **Ruleset** GitHub che limiti il bot a push **solo su `refs/heads/ai/*`** (nessun push/merge su `main` o altri branch) e senza permesso **`workflows`** (né permesso di modifica a `.github/workflows/**`, `CODEOWNERS`, `scripts/**`, `network-policy.yml`, `.ai/**`). La CI passa `--actor <PR author>` a `check-protected-paths.sh`: oltre al prefisso `ai/*`, anche l'actor bot (match `AGENT_ACTOR_PATTERN`, default token `bot`/`agent`/`ai`) viene bloccato sui path protetti e sul blast radius, anche se apre una PR da un branch con nome diverso. Un attore umano non viene bloccato dal controllo actor.
 - [ ] Salvare il token solo come secret dell'ambiente/runner dell'agente (o file `/etc/organic-server/agent.env` `0600` root), mai in Git.
 - [ ] Scadenza token e procedura di rotazione documentata; revoca immediata in caso di sospetta compromissione.
 
@@ -31,7 +31,8 @@ Configurare una branch protection rule / ruleset per `main`:
 - [ ] Sul runner Debian installare i tool di validazione: `apt-get install -y python3-yaml libjson-pp-perl shellcheck` (il job validate usa il parser strutturato obbligatorio, `NETWORK_POLICY_PARSER=structured`, e `validate-static.sh --strict`).
 - [ ] Environment `production`: deployment branches = solo `main`, eventuali required reviewers, secret di produzione confinati all'ambiente (non disponibili al job `validate` su PR).
 - [ ] Job `deploy`: `concurrency`/`resource_group` seriale (nessun deploy concorrente); trigger **manuale** (`workflow_dispatch`) di default. In `.github/workflows/ci.yml` è presente il blocco per abilitare `push` su `main` solo dopo rodaggio.
-- [ ] Permessi workflow: `contents: read` per il job validate (nessun accesso a segreti/host).
+- [ ] Permessi workflow: `contents: read` per il job validate (nessun accesso a segreti/host); `validate` gira solo su `ubuntu-latest` (mai sul runner self-hosted di produzione).
+- [ ] Manutenzione: `maintenance.yml` tiene il controllo scadenze `review_after` su `ubuntu-latest`; il drift check reale gira separato sul runner self-hosted `production` solo su `main` e in sola lettura (`check-drift.sh --base origin/main`). In alternativa è ammesso un timer systemd locale sul server Debian con `OnFailure=notify-failure.sh`.
 
 ## 4. Segreti CI e notifiche
 
@@ -78,6 +79,14 @@ Configurare una branch protection rule / ruleset per `main`:
 - [ ] Verificare dall'host: `ss -6 -tulpn`, `ss -4 -tulpn`, `nft list ruleset`, `iptables-nft -S DOCKER-USER`, `ip6tables-nft -S DOCKER-USER`, `docker network inspect edge internal` (attesi `EnableIPv6=true`, `EnableIPv4=false`, `internal` coerente).
 - [ ] Testare il blocco IPv4 e IPv6 verso i backend e il passaggio IPv6 del reverse proxy; predisporre rollback firewall documentato e accesso out-of-band (console) per evitare lockout.
 - [ ] Applicare il template `config/docker/daemon.json.example` (già validato staticamente da `scripts/validate-static.sh`: JSON valido, `ipv6`/`ip6tables` true, `fixed-cidr-v6` IPv6, nessun pool IPv4) solo dopo verifica versione Docker Engine ≥ 27.0 su Debian e backup di `/etc/docker/daemon.json` (Tier 3).
+- [ ] **Non assumere che togliere il pool IPv4 da `daemon.json` disattivi IPv4:** a seconda della versione di Docker Engine su Debian il daemon può ricadere su un pool IPv4 di default (es. `172.17.0.0/16` per `docker0` o pool di default). Dopo `systemctl restart docker`, verificare live che `enable_ipv4: false` sia effettivo su `edge`/`internal`:
+  ```bash
+  docker info 2>&1 | grep -i -E 'server version|ipv6'
+  docker network inspect edge internal --format '{{.Name}} EnableIPv4={{.EnableIPv4}} EnableIPv6={{.EnableIPv6}} Internal={{.Internal}} ipam={{json .IPAM.Config}}'
+  docker network inspect bridge --format '{{.Name}} EnableIPv4={{.EnableIPv4}} ipam={{json .IPAM.Config}}'
+  ip -4 addr show 2>/dev/null || true
+  ```
+  Attesi: `EnableIPv4=false`, `IPAM.Config` senza subnet IPv4, nessun IPv4 sui bridge `br-edge`/`br-internal`; se compare ancora IPv4 (fallback pool di default o `docker0`) fermarsi e trattare come Tier 3 (isolare/disabilitare il bridge di default), non procedere al deploy.
 
 ## 7. Heartbeat / dead man's switch esterno per il timer 06:00
 

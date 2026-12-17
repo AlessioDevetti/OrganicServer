@@ -7,6 +7,7 @@
 - `network-policy.yml` su `main`: `default_stack: ipv6-only`, `exceptions: []`.
 - Reti Docker `edge`/`internal` create da `stacks/_network/compose.yml`: `enable_ipv6: true`, `enable_ipv4: false`, nessun gateway IPv4, nessun NAT IPv4, nessun masquerade; `internal: true` per i backend. IPv6 è instradato nativamente (nessun NAT66).
 - Requisito minimo: Docker Engine ≥ 27.0 e Docker Compose con supporto `enable_ipv4: false`; validare con `docker compose -f stacks/_network/compose.yml config`.
+- **Attenzione `daemon.json` / fallback IPv4:** rimuovere il pool IPv4 da `daemon.json` (es. togliere `default-address-pools` IPv4) **non garantisce** la disattivazione di IPv4: a seconda della versione di Docker Engine su Debian il daemon può ricadere su un pool di default IPv4 (es. `172.17.0.0/16` per il bridge `docker0` o pool di default per reti non configurate esplicitamente). La disattivazione effettiva richiede `enable_ipv4: false` esplicito nelle reti bridge (`stacks/_network/compose.yml`) e verifica live post-avvio del daemon; il bridge di default `docker0` può restare IPv4 e va isolato/disabilitato a livello Tier 3.
 - Reverse proxy: unico componente che pubblica porte, con binding IPv6 esplicito `[::]:80:80/tcp`, `[::]:443:443/tcp`, solo per porte autorizzate.
 - Backend/database: solo `internal`, nessun `ports:`, raggiungibili via `expose:` e indirizzo IPv6 statico `ipv6_address`.
 
@@ -29,18 +30,24 @@ Punti chiave del template:
 - `input`: solo management (SSH IPv6, prefissi espliciti) e porte del reverse proxy IPv6 autorizzate.
 - `forward`: egress IPv6 da `br-edge`; nessun forwarding verso la rete `internal` (`br-internal`); ingresso esterno solo verso il reverse proxy su porte IPv6 esplicite; drop esplicito simmetrico IPv6/IPv4 verso i backend placeholder.
 - `DOCKER-USER` in `ip filter` **e** `ip6 filter`: default drop simmetrico del forwarding verso i container; le eccezioni dual-stack approvate richiedono una regola esplicita e documentata prima del drop (solo `ingress-and-egress` per IPv4 in ingresso).
-- `config/docker/daemon.json.example` è validato staticamente da `scripts/validate-static.sh` (JSON valido, `ipv6: true`, `ip6tables: true`, `fixed-cidr-v6` IPv6, nessun pool IPv4); l'applicazione a `/etc/docker/daemon.json` resta Tier 3 dopo verifica Docker Engine ≥ 27 su Debian e backup del file esistente.
+- `config/docker/daemon.json.example` è validato staticamente da `scripts/validate-static.sh` (JSON valido, `ipv6: true`, `ip6tables: true`, `fixed-cidr-v6` IPv6, nessun pool IPv4); l'applicazione a `/etc/docker/daemon.json` resta Tier 3 dopo verifica Docker Engine ≥ 27 su Debian e backup del file esistente. La validazione statica **non** prova che IPv4 sia disattivo: eseguire sempre i controlli live sotto dopo il riavvio di Docker. Anche senza pool IPv4 nel file, Docker può usare il pool di default IPv4 secondo la versione; controllare `IPAM.Config` di ogni rete e il bridge di default.
 
-Esempio sintetico di verifica dopo l'applicazione:
+Esempio sintetico di verifica live dopo l'avvio di Docker e l'applicazione delle regole:
 
 ```bash
 systemctl is-active docker
+docker info 2>&1 | grep -i -E 'server version|ipv6|storage driver'
+docker network ls
+# Attesi: EnableIPv4=false/EnableIPv6=true e IPAM.Config senza subnet IPv4 su edge/internal;
+# su versioni senza campo EnableIPv4 controllare comunque IPAM.Config e ip -4 addr.
+docker network inspect edge internal --format '{{.Name}} EnableIPv4={{.EnableIPv4}} EnableIPv6={{.EnableIPv6}} Internal={{.Internal}} ipam={{json .IPAM.Config}}'
+docker network inspect bridge --format '{{.Name}} EnableIPv4={{.EnableIPv4}} EnableIPv6={{.EnableIPv6}} ipam={{json .IPAM.Config}}'
+ip -4 addr show 2>/dev/null || true        # atteso: nessun indirizzo IPv4 su bridge edge/internal; verificare docker0
 nft list ruleset
 iptables-nft -S DOCKER-USER
 ip6tables-nft -S DOCKER-USER
 ss -6 -tulpn
 ss -4 -tulpn                              # atteso: nessun listener applicativo IPv4
-docker network inspect edge internal --format '{{.Name}} EnableIPv6={{.EnableIPv6}} EnableIPv4={{.EnableIPv4}} Internal={{.Internal}}'
 # Da host esterno con connettività IPv6:
 curl -6 -I https://<fqdn-oauth-esempio>
 curl -4 --max-time 3 https://<fqdn-oauth-esempio>   # atteso: fallimento in ipv6-only

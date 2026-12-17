@@ -6,7 +6,7 @@
 
 ## 0. Contesto
 
-1. Leggi `AGENTS.md`, `.ai/CONTEXT.md`, `.ai/NETWORK.md`, `.ai/RUNBOOK.md`, `.ai/QUEUE.md`, `network-policy.yml`.
+1. Leggi `AGENTS.md`, `.ai/CONTEXT.md`, `.ai/NETWORK.md`, `.ai/RUNBOOK.md`, `.ai/QUEUE.md`, `network-policy.yml`. **Non caricare `.ai/REPORT.md`** (storico pre-refactoring, escluso dal contesto 06:00).
 2. Raccogli lo stato con gli script read-only; **non** usare `docker exec`, `docker logs`, `docker inspect` diretti se non tramite wrapper allowlistato/snapshot.
 3. Applica il Circuit Breaker: massimo 2 tentativi consecutivi, poi stop e stato `BLOCKED`.
 

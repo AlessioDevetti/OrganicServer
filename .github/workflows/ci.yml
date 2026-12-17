@@ -20,6 +20,8 @@ permissions:
 jobs:
   # -------------------------------------------------------------------
   # validate: solo su PR/MR, nessun segreto di produzione, nessun host.
+  # Gira SEMPRE e SOLO su ubuntu-latest (mai sul runner self-hosted di
+  # produzione): il codice PR non fidato non tocca l'host Debian.
   # -------------------------------------------------------------------
   validate:
     if: github.event_name == 'pull_request'
@@ -41,13 +43,14 @@ jobs:
           set -euo pipefail
           git fetch origin "${{ github.base_ref }}:refs/remotes/origin/${{ github.base_ref }}"
 
-      - name: Check protected paths e blast radius (branch ai/*)
+      - name: Check protected paths e blast radius (branch ai/* o actor bot)
         run: |
           set -euo pipefail
           bash scripts/check-protected-paths.sh \
             --base "origin/${{ github.base_ref }}" \
             --head HEAD \
-            --head-branch "${{ github.head_ref }}"
+            --head-branch "${{ github.head_ref }}" \
+            --actor "${{ github.event.pull_request.user.login }}"
 
       - name: Install parser strutturato e tool di validazione
         run: |
@@ -71,12 +74,37 @@ jobs:
             --base "origin/${{ github.base_ref }}" \
             --head HEAD
 
+      - name: Compose config e systemd-analyze verify
+        run: |
+          set -euo pipefail
+          for f in stacks/*/compose.yml; do
+            docker compose -f "$f" config --quiet
+          done
+          unit_tmp="$(mktemp -d)"
+          trap 'rm -rf "$unit_tmp"' EXIT
+          mkdir -p "$unit_tmp/var-lib"
+          tmp_units=()
+          for u in infra/systemd/*.service infra/systemd/*.timer; do
+            tmp_unit="$unit_tmp/$(basename "$u")"
+            # Normalizza solo path/utente/OnFailure specifici dell'host Debian
+            # per verificare sintassi e direttive su runner ubuntu-latest.
+            sed -e "s#/opt/organic-server#$PWD#g" \
+                -e "s#/var/lib/organic-server#$unit_tmp/var-lib#g" \
+                -e 's/^User=organic-agent$/User=nobody/' \
+                -e 's/^Group=organic-agent$/Group=nogroup/' \
+                -e 's/^OnFailure=.*$/# OnFailure omitted in offline verify/' \
+                "$u" > "$tmp_unit"
+            tmp_units+=("$tmp_unit")
+          done
+          systemd-analyze verify "${tmp_units[@]}"
+
       - name: Validazione statica
         run: |
           set -euo pipefail
           bash scripts/validate-static.sh --strict
 
       - name: Gitleaks (secret scan)
+        # TODO: pinnare a SHA verificato prima di abilitare su main
         uses: gitleaks/gitleaks-action@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

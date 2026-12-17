@@ -1,79 +1,39 @@
 # Network & Connectivity Guidelines — IPv6-only default, dual-stack opt-in
 
-> Normativo read-only (`root:root 0644`). Target fisso **Debian** (`nftables`/`iptables-nft`, `systemd`). Le modifiche sono solo umane via PR approvata (`CODEOWNERS`).
-> Policy dichiarativa: `network-policy.yml` sul branch protetto `main`. La CI (`scripts/check-network-policy.sh`) legge sempre la policy da `main`, mai dalla PR/MR, con parser strutturato (`python3`+PyYAML o `yq`; fallback AWK solo con warning). Policy mancante su `main` = fail-hard (flag `--allow-missing-base-policy` solo bootstrap).
+> Target **Debian** (`nftables`/`iptables-nft`, `systemd`). Normativo read-only (`root:root 0644`), modifiche solo umane via PR/CODEOWNERS.
+> Policy: `network-policy.yml` su `main`, letta sempre da `main` (mai dalla PR/MR) con parser strutturato (`python3`+PyYAML o `yq`; fallback AWK con warning). Policy assente su `main` = fail-hard; `--allow-missing-base-policy` solo bootstrap esplicito della prima PR.
 
-## 1. Management Plane Protection (Anti-Lockout)
+## 1. Management plane
+Mai riavviare/ricaricare/svuotare interfaccia management, firewall o VPN in run agente. SSH/VPN sono Tier 3.
 
-- Mai riavviare, ricaricare o svuotare l'interfaccia di management, firewall (`nftables`/`ufw`/`DOCKER-USER`) o tunnel VPN durante un run agente.
-- Porta SSH e interfacce VPN di management sono infrastruttura immutabile; ogni modifica è Tier 3 (solo operatore).
+## 2. Policy e schema reti Docker
 
-## 2. Policy di rete: IPv6-only senza NAT di default
+- **Default `ipv6-only` senza NAT**: nessun IPv4/NAT IPv4/NAT66, IPv6 nativo. Reti create da `stacks/_network/compose.yml`, `external: true`: `edge` (`internal: false`, solo reverse proxy/servizi esposti) e `internal` (`internal: true`, backend/database senza egress).
+- **Dual-stack solo opt-in**: servizio con eccezione valida e non scaduta in `network-policy.yml` su `main` (`service`, `stack: dual-stack`, `scope: egress-only | ingress-and-egress`, `approved_by` umano, `reason`, `review_after`). `egress-only` solo uscita verso endpoint IPv4-only (preferire NAT64/DNS64); `ingress-and-egress` solo se provato necessario.
+- IPv4 richiesto senza eccezione: non aggiungere binding/subnet/`ipv4_address`/`enable_ipv4: true`/NAT; fermati e proponi IPv6, NAT64/DNS64 o richiesta `egress-only`.
+- **Bypass host vietati** (hard fail, non copribili da eccezione rete): `network_mode`/`pid`/`ipc`/`uts: host`, `privileged: true`, `cap_add` larghi (`ALL`, `SYS_ADMIN`, `NET_ADMIN`, `SYS_PTRACE`, `SYS_MODULE`), bind-mount `/`, `/etc`, `/proc`, `/sys`, `/boot`, `docker.sock`. Casi legittimi = approvazione umana su file protetto.
 
-- **`default_stack: ipv6-only`**: nessun IPv4, nessun NAT IPv4, nessun NAT66/masquerade. IPv6 è instradato nativamente.
-- **Dual-stack è opt-in esclusivo**: solo un servizio elencato in `exceptions` di `network-policy.yml` su `main`, con `stack: dual-stack`, `scope: egress-only | ingress-and-egress`, `approved_by` umano, `reason` e `review_after` non scaduto (YYYY-MM-DD), può usare IPv4.
-  - `egress-only`: solo chiamate in uscita verso endpoint IPv4-only (preferire NAT64/DNS64).
-  - `ingress-and-egress`: esposizione in ingresso su IPv4, da evitare salvo necessità provata.
-- Se un servizio/dipendenza richiede IPv4 senza eccezione approvata: l'agente **non** aggiunge binding, `ipv4_address`, `enable_ipv4: true`, subnet IPv4 o NAT; si ferma e propone nella PR/MR o issue alternative IPv6, NAT64/DNS64 o richiesta `egress-only`.
-- **Bypass host sempre vietati** (bloccati dalla CI, non copribili da eccezione di rete nel Compose): `network_mode`/`pid`/`ipc`/`uts: host`, `privileged: true`, `cap_add` larghi (`ALL`, `SYS_ADMIN`, `NET_ADMIN`, `SYS_PTRACE`, `SYS_MODULE`), bind-mount di `/`, `/etc`, `/proc`, `/sys`, `/boot` o `docker.sock`. Legittimi casi futuri richiedono approvazione umana su file protetto.
-- Requisito minimo Docker per reti IPv6-only: Docker Engine ≥ 27.0 e Docker Compose con supporto a `enable_ipv4: false` (verificare con `docker compose config`). Il daemon (`/etc/docker/daemon.json`) è Tier 3: template in `config/docker/daemon.json.example`.
-
-## 3. Schema reti Docker (default IPv6-only)
-
-Docker workloads usano esattamente due reti, create da `stacks/_network/compose.yml` e referenziate come `external: true`. I valori sono segnaposto RFC 3849 (`2001:db8::/32`) / ULA RFC 4193 da sostituire in produzione e registrare in `.ai/CONTEXT.md` (o nello snapshot runtime).
-
-| Network | Ruolo | Subnet IPv6 (placeholder) | `internal` | IPv4 |
+| Network | Ruolo | Subnet IPv6 placeholder | `internal` | IPv4 |
 | :--- | :--- | :--- | :--- | :--- |
-| `edge` | reverse proxy e servizi esposti | `2001:db8:20::/64` (slice prefisso provider) | `false` | disabilitato (`enable_ipv4: false`) |
-| `internal` | backend e database, nessun egress | `2001:db8:30::/64` (ULA in produzione) | `true` | disabilitato (`enable_ipv4: false`) |
+| `edge` | reverse proxy/servizi esposti | `2001:db8:20::/64` (prefisso provider reale) | `false` | `enable_ipv4: false` |
+| `internal` | backend/database | `2001:db8:30::/64` (ULA RFC 4193 reale) | `true` | `enable_ipv4: false` |
 
-- `edge` è l'unica rete con routing esterno (IPv6 nativo); l'ingresso è filtrato da `nftables` IPv6-only + `DOCKER-USER`.
-- `internal` ha `internal: true`: nessuna route di default; un servizio che necesita egress resta su `edge` o usa un proxy; mai disabilitare `internal` per comodità.
-- Le eccezioni dual-stack richiedono configurazione esplicita approvata e non cambiano il default per gli altri servizi.
+- Requisito minimo: Docker Engine ≥ 27.0 e Compose con supporto `enable_ipv4: false` su Debian (validare con `docker compose config`). Il daemon (`/etc/docker/daemon.json`) è Tier 3 (`config/docker/daemon.json.example`); togliere il pool IPv4 non basta: verificare live `EnableIPv4=false`/IPAM senza IPv4 su `edge`/`internal` e isolare l'eventuale bridge `docker0` IPv4.
 
-## 4. Indirizzamento statico IPv6
+## 3. Indirizzi e porte
 
-Assegnare indirizzi IPv6 deterministici con `ipv6_address` (nessun DHCP/SLAAC):
+- Indirizzi statici solo `ipv6_address` (no DHCP/SLAAC): `edge` da `::20` in su, `internal` da `::10` in su; host ID stabile, registrato in `.ai/CONTEXT.md`/report. `ipv4_address` solo con eccezione approvata.
+- Solo il reverse proxy pubblica porte su `edge`, binding IPv6 esplicito `"[::]:porta:porta/tcp"`, per porte autorizzate in `.ai/CONTEXT.md`/firewall. Evitare `0.0.0.0`/binding IPv4 impliciti (`ports:` short syntax): rifiutati senza eccezione.
+- Backend su `internal` senza `ports:`, solo `expose:` e indirizzo IPv6.
+- Verifiche read-only: `ss -6 -tulpn` (e `ss -4 -tulpn` per audit residui), `ip -6 a`, `ip -6 r`, `getent ahostsv6 <fqdn>`.
 
-| Network | Host ID riservati | Convenzione |
-| :--- | :--- | :--- |
-| `edge` | `::1` gateway; `::2`–`::f` infrastruttura; `::10`–`::1f` reverse proxy/edge | `::20` in su, registrazione in `.ai/CONTEXT.md` |
-| `internal` | `::1` gateway; `::2`–`::f` infrastruttura | `::10` in su, stabile per servizio |
+## 4. DNS, egress, NAT64/DNS64, ICMPv6
 
-- Un servizio mantiene lo stesso host ID per tutta la sua vita.
-- `ipv4_address` è ammesso solo per servizi con eccezione `dual-stack` approvata su `main`.
-- Non inventare prefissi: usare quelli documentati/registrati.
+- Verificare egress IPv6 e DNS AAAA; se fallisce in run schedulato, interrompere aggiornamenti/proposte e riportare il diagnostico nel report runtime.
+- Endpoint IPv4-only: preferire **NAT64/DNS64** al gateway (Tier 3 operatore); fallback eccezione `egress-only` approvata. ICMPv6 (ND 133-136, Packet Too Big 2, unreachable/time-exceeded/parameter-problem) obbligatorio: mai bloccarlo tutto.
 
-## 5. Binding porte e reverse proxy
+## 5. Firewall (Tier 3, solo operatore)
 
-- Solo il reverse proxy pubblica porte sull'host, su `edge`, con binding IPv6 esplicito `"[::]:<porta>:<porta>/tcp"` e solo per le porte autorizzate in `nftables` e `.ai/CONTEXT.md`.
-- Evitare `0.0.0.0` e binding IPv4 impliciti/dual-stack: `check-network-policy.sh` li rifiuta senza eccezione `dual-stack`.
-- I servizi backend restano su `internal`, senza `ports:`, raggiungibili via `expose:` e indirizzo IPv6 statico.
-- Verificare la disponibilità porte in sola lettura con `ss -6 -tulpn` (e `ss -4 -tulpn` solo per audit IPv4 residuo).
-
-## 6. DNS, egress e dipendenze IPv4-only
-
-- Verificare connettività IPv6 e risoluzione AAAA (`ip -6 route`, `getent ahostsv6 <fqdn>`). Se l'egress IPv6 fallisce in un run schedulato, interrompere aggiornamenti/proposte e riportare il diagnostico nel report runtime.
-- **NAT64/DNS64** at gateway è la strategia preferita per endpoint IPv4-only: resta Tier 3 (operatore). Solo se non praticabile, richiedere eccezione `egress-only` in `network-policy.yml`.
-- ICMPv6 (Neighbor Discovery, Router Advertisement, Packet Too Big) è obbligatorio: non proporre mai il blocco totale di ICMPv6.
-
-## 7. nftables / DOCKER-USER (Tier 3, solo operatore)
-
-- Default deny su `input` e `forward` in tabella `inet`; consentire loopback, `established,related`, ICMPv6 essenziale (ND/RA/PTB) e le coppie `(indirizzo IPv6, porta)` autorizzate.
-- Su Debian Docker usa `iptables-nft`/`ip6tables-nft`: catene `DOCKER-USER` nelle tabelle `ip filter` **e** `ip6 filter` con default drop **simmetrico IPv4 e IPv6** del forwarding verso i container, salvo reverse proxy IPv6 esplicito ed eccezione `dual-stack` approvata. Regole e template non auto-applicati: `config/nftables/organic-docker.nft.example` e `docs/network-ipv6-only.md`.
-- Ogni modifica firewall/rete è Tier 3: l'agente può solo leggere il ruleset e riportare anomalie nella PR/MR o issue.
-
-## 8. Verifiche read-only
-
-```bash
-ip -6 a
-ip -6 r
-ss -6 -tulpn
-ss -4 -tulpn
-docker network inspect edge --format 'EnableIPv6={{.EnableIPv6}} EnableIPv4={{.EnableIPv4}} internal={{.Internal}} ipam={{json .IPAM.Config}}'
-docker network inspect internal --format 'EnableIPv6={{.EnableIPv6}} EnableIPv4={{.EnableIPv4}} internal={{.Internal}} ipam={{json .IPAM.Config}}'
-nft list ruleset
-getent ahostsv6 example.com
-```
-
-Output e anomalie vanno registrati nel report runtime (`$ORGANIC_RUNTIME_DIR/reports/`), mai in `.ai/`; ogni proposta di modifica passa da PR/MR o issue.
+- Su Debian Docker usa `iptables-nft`/`ip6tables-nft`: regole container nelle catene **`DOCKER-USER` di `ip filter` e `ip6 filter`** con default-drop **simmetrico IPv4/IPv6** (established/related, ICMPv6 essenziale, egress `br-edge`, sole eccezioni ingress esplicite, poi `drop`). Baseline host in `table inet organic_docker` policy drop.
+- Template `config/nftables/organic-docker.nft.example`: applicare **solo dopo** `systemctl is-active docker` (le catene `DOCKER-USER` devono esistere; `flush chain` fallisce altrimenti). Verificare con `nft list ruleset`, `iptables-nft -S DOCKER-USER`, `ip6tables-nft -S DOCKER-USER`. Dettagli: `docs/network-ipv6-only.md`.
+- Ogni modifica firewall/rete è Tier 3: l'agente può solo leggere e riportare anomalie in report runtime/PR/issue.

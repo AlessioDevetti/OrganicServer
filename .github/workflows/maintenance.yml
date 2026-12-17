@@ -9,8 +9,10 @@ permissions:
   contents: read
 
 jobs:
-  # Controllo scadenze eccezioni dual-stack (nessun host/segreto).
+  # Controllo scadenze eccezioni dual-stack: SOLO ubuntu-latest,
+  # nessun host/segreto di produzione (ref main).
   policy-expiry:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -31,10 +33,16 @@ jobs:
           git fetch origin main:refs/remotes/origin/main
           bash scripts/check-network-policy.sh --check-expiry --base origin/main
 
-  # Drift check dei file applicati sull'host vs ultimo commit di main.
-  # Runner self-hosted production (solo lettura, nessun deploy).
+  # Drift check reale dei file applicati sull'host vs ultimo commit di main.
+  # Separato dal controllo scadenze: gira SOLO su main e SOLO in lettura sul
+  # runner self-hosted di produzione (nessun deploy/segreti). In alternativa
+  # può essere eseguito da un timer systemd locale sul server Debian
+  # (check-drift.sh --base origin/main, con OnFailure=notify).
   drift-check:
+    if: github.ref == 'refs/heads/main'
     runs-on: [self-hosted, linux, production]
+    permissions:
+      contents: read
     env:
       ORGANIC_STATE_FILE: /var/lib/organic-server/deployed-state
     steps:
@@ -42,15 +50,15 @@ jobs:
         with:
           fetch-depth: 0
           ref: main
-      - name: Drift check
+      - name: Drift check (read-only)
         run: |
           set -euo pipefail
           git fetch origin main:refs/remotes/origin/main
           bash scripts/check-drift.sh --base origin/main --state-file "${ORGANIC_STATE_FILE}"
-      - name: Notifica fallimento drift/expiry
+      - name: Notifica fallimento drift
         if: failure()
         run: |
           set -euo pipefail
           if [ -x scripts/notify-failure.sh ]; then
-            bash scripts/notify-failure.sh --source "ci-maintenance" --message "Maintenance workflow fallito (drift/expiry) su ${{ github.repository }}"
+            bash scripts/notify-failure.sh --source "ci-drift-check" --message "Drift check fallito su main in ${{ github.repository }}"
           fi

@@ -25,12 +25,19 @@
 #     pubblicazione di Docker. Il file applica un default-drop esplicito
 #     simmetrico in entrambe le catene, dopo `established,related`,
 #     l'egress da `br-edge` e le eccezioni esplicite.
-#   - Applicare SOLO dopo `systemctl is-active docker` (le catene devono
-#     esistere): questo file esegue `flush chain` su DOCKER-USER e poi
-#     riscrive le regole. Se si usa `nft -f` senza flush, le regole
-#     verrebbero accodate DOPO il RETURN di Docker e non avrebbero effetto.
+#   - ORDINE DI CARICAMENTO RISPETTO A DOCKER: applicare SOLO DOPO che
+#     Docker è avviato (`systemctl is-active docker`) e ha creato le tabelle
+#     `ip filter`/`ip6 filter` con le catene `DOCKER-USER`. I comandi
+#     `flush chain ip filter DOCKER-USER` e `flush chain ip6 filter DOCKER-USER`
+#     FALLISCONO se le catene non esistono ancora (es. eseguiti al boot prima
+#     di docker.service). Per un'applicazione automatica al boot usare una
+#     unit oneshot con `After=docker.service`/`Requires=docker.service`, mai
+#     uno script eseguito prima dell'avvio di Docker.
+#   - Se si usa `nft -f` senza flush, le regole verrebbero accodate DOPO il
+#     RETURN di Docker e non avrebbero effetto.
 #
 # Review and adapt before applying (Tier 3):
+#   systemctl is-active docker
 #   nft -c -f config/nftables/organic-docker.nft.example
 #   nft -f  config/nftables/organic-docker.nft.example
 #   nft list ruleset
@@ -38,6 +45,8 @@
 #   ip6tables-nft -S DOCKER-USER
 
 # --- Catene Docker DOCKER-USER (iptables-nft / ip6tables-nft) ---------
+# PREREQUISITO: docker.service attivo e catene DOCKER-USER già create da
+# Docker; altrimenti `flush chain` fallisce con "No such file or directory".
 flush chain ip filter DOCKER-USER
 flush chain ip6 filter DOCKER-USER
 
