@@ -19,9 +19,12 @@ set -euo pipefail
 # Uso:
 #   scripts/check-protected-paths.sh [--base <ref>] [--head <ref>]
 #                                    [--head-branch <nome>] [--actor <login>]
-# Default: base = origin/main (fallback main), head = HEAD,
-#          head-branch = branch corrente (o --head-branch),
+# Default: base = main locale (fallback origin/main per CI remota),
+#          head = HEAD, head-branch = branch corrente (o --head-branch),
 #          actor = $GITHUB_ACTOR se impostato.
+# Eccezione onboarding: sul branch ai/onboarding sono ammessi solo
+# .ai/CONTEXT.md e .ai/NETWORK.md (oltre a stacks/); ogni altro path
+# protetto resta vietato.
 # Env: AGENT_ACTOR_PATTERN (default regex bot|agent|ai come token).
 #
 # Exit code: 0 = OK, 1 = violazione, 2 = errore d'uso/git.
@@ -36,11 +39,12 @@ HEAD_BRANCH="${HEAD_BRANCH:-}"
 ACTOR="${GITHUB_ACTOR:-}"
 AGENT_PATTERN="${AGENT_BRANCH_PATTERN:-^ai/}"
 AGENT_ACTOR_PATTERN="${AGENT_ACTOR_PATTERN:-(^|[^a-z0-9])(bot|agent|ai)([^a-z0-9]|$)}"
+ONBOARDING_BRANCH="${ONBOARDING_BRANCH:-ai/onboarding}"
 MAX_CHANGED_FILES="${MAX_CHANGED_FILES:-10}"
 MAX_CHANGED_STACKS="${MAX_CHANGED_STACKS:-2}"
 
 usage() {
-  sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 while [ "$#" -gt 0 ]; do
@@ -55,7 +59,11 @@ while [ "$#" -gt 0 ]; do
 done
 
 if [ -z "$BASE" ]; then
-  if git rev-parse --verify --quiet origin/main >/dev/null; then
+  # Offline-first: il branch locale main è la base di riferimento.
+  # Fallback a origin/main solo se main locale non esiste (CI remota).
+  if git rev-parse --verify --quiet main >/dev/null; then
+    BASE="main"
+  elif git rev-parse --verify --quiet origin/main >/dev/null; then
     BASE="origin/main"
   else
     BASE="main"
@@ -104,11 +112,16 @@ fi
 VIOLATIONS=0
 is_protected() {
   local path="$1"
+  # Onboarding locale: solo le due bozze dati/contesto sono ammesse.
+  if [ "$HEAD_BRANCH" = "$ONBOARDING_BRANCH" ] \
+     && { [ "$path" = ".ai/CONTEXT.md" ] || [ "$path" = ".ai/NETWORK.md" ]; }; then
+    return 1
+  fi
   case "$path" in
-    # Pipeline CI/CD e template PR
-    .github/*|.gitlab-ci.yml|.gitlab/*|.gitea/*|.forgejo/*) return 0 ;;
+    # Pipeline CI/CD, template PR ed esempi CI
+    .github/*|.gitlab-ci.yml|.gitlab/*|.gitea/*|.forgejo/*|examples/ci/*) return 0 ;;
     # CODEOWNERS in qualsiasi posizione standard
-    CODEOWNERS|*/CODEOWNERS) return 0 ;;
+    CODEOWNERS|*/CODEOWNERS|*CODEOWNERS.example) return 0 ;;
     # Script deterministici e policy di rete
     scripts/*|network-policy.yml|policy/network-policy.yml) return 0 ;;
     # Istruzioni normative e playbook

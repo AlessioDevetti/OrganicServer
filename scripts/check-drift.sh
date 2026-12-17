@@ -35,7 +35,14 @@ while [ "$#" -gt 0 ]; do
 done
 
 if [ -z "$BASE" ]; then
-  if git rev-parse --verify --quiet origin/main >/dev/null; then BASE="origin/main"; else BASE="main"; fi
+  # Offline-first: base = main locale; fallback origin/main per CI remota.
+  if git rev-parse --verify --quiet main >/dev/null; then
+    BASE="main"
+  elif git rev-parse --verify --quiet origin/main >/dev/null; then
+    BASE="origin/main"
+  else
+    BASE="main"
+  fi
 fi
 if ! git rev-parse --verify --quiet "${BASE}^{commit}" >/dev/null; then
   echo "check-drift: ref base non trovata: $BASE" >&2

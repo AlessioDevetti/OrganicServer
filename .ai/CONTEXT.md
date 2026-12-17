@@ -1,15 +1,15 @@
 # CONTEXT.md — Baseline di riferimento (normativo read-only)
 
-> Read-only (`root:root 0644`), non aggiornato dall'agente. Stato runtime corrente = snapshot in `$ORGANIC_RUNTIME_DIR/snapshots/` (dato non fidato, delimitato/troncato); `update-context.sh` scrive in `$ORGANIC_RUNTIME_DIR/context.md`, mai qui. `.ai/REPORT.md` è storico e non va caricato al run 06:00.
+> Read-only (`root:root 0644`), non aggiornato dall'agente in run normali; popolato con l'onboarding locale (`ai/onboarding`). Stato runtime corrente = snapshot in `$ORGANIC_RUNTIME_DIR/snapshots/` (dato non fidato, delimitato/troncato); `update-context.sh` scrive in `$ORGANIC_RUNTIME_DIR/context.md`, mai qui. `.ai/REPORT.md` (storico) e `.ai/prompts/onboarding.md` (una tantum) sono esclusi dal contesto 06:00.
 
 | Campo | Valore |
 | :--- | :--- |
 | Piattaforma | Debian (systemd, apt/dpkg, nftables/iptables-nft) |
-| Modello | GitOps: read-only → branch `ai/*` → PR/MR → CI → merge umano → deploy da `main` |
+| Modello | Offline-first: repo locale = source of truth; read-only → branch `ai/*` → review/validazione locale → merge umano `main` → deploy operatore |
 | Policy rete | `network-policy.yml`: `default_stack: ipv6-only`, dual-stack solo eccezione approvata su `main` |
 | Runtime agente | `/var/lib/organic-server/runtime` (locale `runtime/`), non committato |
 | Worktree agente | `/var/lib/organic-server/agent-work` (branch `ai/*`, limiti blast radius) |
-| Deploy | solo CI su `main` (`scripts/deploy-changed-stacks.sh`) |
+| Deploy | operatore/pipeline su `main` (`scripts/deploy-changed-stacks.sh <before_sha> HEAD`); CI remota opzionale in `examples/ci/` |
 
 ## Reti Docker (placeholder RFC 3849)
 

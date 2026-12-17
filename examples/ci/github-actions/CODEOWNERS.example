@@ -1,6 +1,7 @@
-# CODEOWNERS — OrganicServer
-# Ogni file protetto richiede la review dell'operatore umano.
-# Sostituire <tuo-username> con l'username reale dell'operatore (senza parentesi).
+# CODEOWNERS.example — ESEMPIO OPZIONALE per repository PRIVATO.
+# Non è attivo nel template pubblico. Copiare in .github/CODEOWNERS del proprio
+# repository privato e sostituire @<tuo-username> con l'username reale
+# dell'operatore umano (senza parentesi) SOLO lì.
 * @<tuo-username>
 
 # Pipeline CI/CD e template PR
@@ -21,6 +22,7 @@
 /config/ @<tuo-username>
 /infra/ @<tuo-username>
 /docs/ @<tuo-username>
+/examples/ci/ @<tuo-username>
 
 # Stack applicativi: ogni modifica passa comunque da PR approvata
 /stacks/ @<tuo-username>

@@ -1,0 +1,96 @@
+name: validate
+
+# Validazione del TEMPLATE PUBBLICO su ubuntu-latest.
+# Nessun deploy, nessun drift-check, nessun runner self-hosted attivo:
+# il ciclo di vita predefinito di OrganicServer è locale/offline.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    concurrency:
+      group: validate-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - name: Checkout (storia completa per diff base/head)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install tool di validazione Debian-compatibili
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq python3-yaml libjson-pp-perl shellcheck
+          python3 -c 'import yaml'
+          perl -MJSON::PP -e '1'
+
+      - name: Sintassi bash e analyzer Perl
+        run: |
+          set -euo pipefail
+          for f in scripts/*.sh; do bash -n "$f"; done
+          perl -c scripts/lib/network_policy_analyzer.pl
+
+      - name: Shellcheck
+        run: |
+          set -euo pipefail
+          shellcheck scripts/*.sh
+
+      - name: Validazione statica template
+        run: |
+          set -euo pipefail
+          bash scripts/validate-static.sh --strict
+
+      - name: Compose config e systemd-analyze verify
+        run: |
+          set -euo pipefail
+          for f in stacks/*/compose.yml; do
+            docker compose -f "$f" config --quiet
+          done
+          # systemd-analyze verify su ubuntu-latest: normalizza path/utenti
+          # Debian-only (organic-agent, /opt/organic-server, /var/lib/organic-server)
+          # e OnFailure per verificare sintassi/direttive delle unit.
+          unit_tmp="$(mktemp -d)"
+          trap 'rm -rf "$unit_tmp"' EXIT
+          mkdir -p "$unit_tmp/var-lib"
+          tmp_units=()
+          for u in infra/systemd/*.service infra/systemd/*.timer; do
+            tmp_unit="$unit_tmp/$(basename "$u")"
+            sed -e "s#/opt/organic-server#$PWD#g" \
+                -e "s#/var/lib/organic-server#$unit_tmp/var-lib#g" \
+                -e 's/^User=organic-agent$/User=nobody/' \
+                -e 's/^Group=organic-agent$/Group=nogroup/' \
+                -e 's/^OnFailure=.*$/# OnFailure omitted in offline verify/' \
+                "$u" > "$tmp_unit"
+            tmp_units+=("$tmp_unit")
+          done
+          systemd-analyze verify "${tmp_units[@]}"
+
+      - name: Check network policy (parser strutturato; policy su main)
+        env:
+          NETWORK_POLICY_PARSER: structured
+        run: |
+          set -euo pipefail
+          # Il template pubblico include già network-policy.yml su main:
+          # niente ALLOW_MISSING_BASE_POLICY (strict fail-hard). Solo in un
+          # eventuale bootstrap pre-merge usare --allow-missing-base-policy.
+          git fetch origin main:refs/remotes/origin/main
+          bash scripts/check-network-policy.sh \
+            --base origin/main \
+            --head HEAD
+
+      - name: Gitleaks (secret scan)
+        # TODO: pinnare a SHA verificato prima di abilitare su main
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

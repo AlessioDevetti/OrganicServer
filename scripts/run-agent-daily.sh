@@ -154,9 +154,10 @@ export ORGANIC_MAX_ITERATIONS="$MAX_ITERATIONS"
 export ORGANIC_MAX_CHANGED_FILES="$MAX_CHANGED_FILES"
 export ORGANIC_MAX_STACKS="$MAX_STACKS"
 # Contesto del run giornaliero: AGENTS.md + .ai/{CONTEXT,NETWORK,QUEUE,RUNBOOK}.md
-# + .ai/prompts/*.md + network-policy.yml. Lo storico .ai/REPORT.md è ESCLUSO
-# dal contesto caricato alle 06:00 (non rileggere storico obsoleto).
-export ORGANIC_AI_CONTEXT_EXCLUDES=".ai/REPORT.md"
+# + .ai/prompts/*.md (esclusi onboarding.md e playbook una-tantum) +
+# network-policy.yml. Esclusi esplicitamente dal contesto del run 06.00:
+# .ai/REPORT.md (storico) e .ai/prompts/onboarding.md (onboarding locale).
+export ORGANIC_AI_CONTEXT_EXCLUDES=".ai/REPORT.md,.ai/prompts/onboarding.md"
 
 # --- Gestione LLM non disponibile / rate limit -----------------------
 handle_llm_unavailable() {
@@ -240,7 +241,13 @@ fi
 # --- Post-check locale blast radius (la CI resta il gate autorevole) --
 branch="$(git -C "$AGENT_WORKDIR" branch --show-current 2>/dev/null || true)"
 if printf '%s' "$branch" | grep -Eq '^ai/'; then
-  base_ref="$(git -C "$AGENT_WORKDIR" rev-parse --verify --quiet origin/main 2>/dev/null || echo main)"
+  if git -C "$AGENT_WORKDIR" rev-parse --verify --quiet main >/dev/null 2>&1; then
+    base_ref="main"
+  elif git -C "$AGENT_WORKDIR" rev-parse --verify --quiet origin/main >/dev/null 2>&1; then
+    base_ref="origin/main"
+  else
+    base_ref="main"
+  fi
   changed="$(git -C "$AGENT_WORKDIR" diff --name-only "$base_ref"...HEAD 2>/dev/null || true)"
   file_count="$(printf '%s\n' "$changed" | sed '/^$/d' | wc -l | tr -d ' ')"
   stack_count="$(printf '%s\n' "$changed" | sed -n 's#^stacks/\([^/]*\)/.*#\1#p' | grep -v '^_' | sort -u | sed '/^$/d' | wc -l | tr -d ' ')"

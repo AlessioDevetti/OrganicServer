@@ -15,9 +15,9 @@
 ```bash
 scripts/collect-snapshot.sh --stdout
 scripts/validate-static.sh
-scripts/check-network-policy.sh --base origin/main --head HEAD
-scripts/check-network-policy.sh --check-expiry --base origin/main
-scripts/check-protected-paths.sh --base origin/main --head HEAD --head-branch "$(git branch --show-current)"
+scripts/check-network-policy.sh --base main --head HEAD
+scripts/check-network-policy.sh --check-expiry --base main
+scripts/check-protected-paths.sh --base main --head HEAD --head-branch "$(git branch --show-current)"
 ```
 
 - **Esposizione IPv4 residua:** listener IPv4 e mapping porte dallo snapshot; atteso solo traffico IPv6 salvo eccezione `dual-stack` valida in `network-policy.yml` su `main`. `0.0.0.0`, subnet IPv4, `ipv4_address`, `enable_ipv4: true` sono anomalie senza eccezione.
@@ -29,9 +29,9 @@ scripts/check-protected-paths.sh --base origin/main --head HEAD --head-branch "$
 ## 2. Scrivere l'esito
 
 1. Report runtime in `$ORGANIC_RUNTIME_DIR/reports/audit-<UTC>.md` con data, commit HEAD, esito per blocco (IPv4/IPv6, hardening, segreti, policy scadenze, coerenza), anomalie con file/riga, classificazione Tier della proposta. Nessun segreto nei report.
-2. Per ogni anomalia che richiede una modifica di stack nei limiti Tier 2: apri/aggiorna branch `ai/*`, applica solo modifiche sotto `stacks/`, valida con gli script e apri PR/MR con template e piano di rollback.
-3. Per anomalie Tier 3 o che richiedono modifiche a `scripts/`, `network-policy.yml`, `.ai/`, CI: non modificarle; scrivi proposta (comandi esatti, motivazione, rischio) in una issue o nella PR/MR e attendi l'operatore umano.
-4. Stato finale derivato solo dagli exit code/check deterministici, mai da autovalutazione del modello. Se non ci sono modifiche necessarie, non aprire PR vuote.
+2. Per ogni anomalia che richiede una modifica di stack nei limiti Tier 2: crea/aggiorna branch locale `ai/*` da `main`, applica solo modifiche sotto `stacks/`, valida con gli script (`--base main`) e lascia riepilogo/piano di rollback all'umano (nessun push su remote pubblici).
+3. Per anomalie Tier 3 o che richiedono modifiche a `scripts/`, `network-policy.yml`, `.ai/`, CI: non modificarle; scrivi proposta (comandi esatti, motivazione, rischio) nel report/riepilogo e attendi l'operatore umano.
+4. Stato finale derivato solo dagli exit code/check deterministici, mai da autovalutazione del modello. Se non ci sono modifiche necessarie, non creare branch/commit vuoti.
 
 ## Divieti specifici
 

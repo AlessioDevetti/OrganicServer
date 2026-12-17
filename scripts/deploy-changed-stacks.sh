@@ -3,8 +3,9 @@ set -euo pipefail
 # ======================================================================
 # OrganicServer — deploy-changed-stacks.sh
 #
-# ESEGUIBILE SOLO DAL JOB DI DEPLOY SUL BRANCH PROTETTO DI DEFAULT (main).
+# ESEGUIBILE SOLO DALL'OPERATORE/PIPELINE SUL BRANCH PROTETTO DI DEFAULT (main).
 # Non è uno script dell'agente AI e non va concesso all'utente agente.
+# Funziona sia in locale/offline (main locale, nessun origin) sia dal job CI.
 #
 # Flusso deterministico:
 #   1. verifica branch protetto (main) + working tree pulito
@@ -23,8 +24,14 @@ set -euo pipefail
 #      notify-failure.sh, exit 1
 #  10. successo: registra deployed_sha nello state file per check-drift.sh
 #
+# Modalità locale/offline (default di OrganicServer):
+#   dopo il merge umano su main locale:
+#   scripts/deploy-changed-stacks.sh <before_sha> HEAD
+# (equivalenti: --before <sha> --after <sha>; richiede branch main pulito).
+#
 # Uso:
-#   scripts/deploy-changed-stacks.sh [--before <sha>] [--after <sha>]
+#   scripts/deploy-changed-stacks.sh [<before_sha> [<after_sha>]]
+#                                    [--before <sha>] [--after <sha>]
 # Env: DEFAULT_BRANCH=main, DEPLOY_LOCK_FILE, ORGANIC_STATE_FILE,
 #      MIN_FREE_MB=1024, MAX_DISK_USED_PCT=90, HEALTH_TIMEOUT=90
 #
@@ -42,17 +49,23 @@ MAX_DISK_USED_PCT="${MAX_DISK_USED_PCT:-90}"
 HEALTH_TIMEOUT="${HEALTH_TIMEOUT:-90}"
 BEFORE=""
 AFTER="${AFTER_SHA:-${GITHUB_SHA:-HEAD}}"
+POSITIONAL=()
 
-usage() { sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'; }
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --before) [ "$#" -ge 2 ] || { echo "deploy: --before richiede sha" >&2; exit 2; }; BEFORE="$2"; shift 2 ;;
     --after) [ "$#" -ge 2 ] || { echo "deploy: --after richiede sha" >&2; exit 2; }; AFTER="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
-    *) echo "deploy: argomento sconosciuto: $1" >&2; exit 2 ;;
+    -*) echo "deploy: argomento sconosciuto: $1" >&2; exit 2 ;;
+    *) POSITIONAL+=("$1"); shift ;;
   esac
 done
+
+if [ "${#POSITIONAL[@]}" -ge 1 ] && [ -z "$BEFORE" ]; then BEFORE="${POSITIONAL[0]}"; fi
+if [ "${#POSITIONAL[@]}" -ge 2 ] && [ "${#POSITIONAL[@]}" -le 2 ]; then AFTER="${POSITIONAL[1]}"; fi
+if [ "${#POSITIONAL[@]}" -gt 2 ]; then echo "deploy: troppi argomenti posizionali" >&2; exit 2; fi
 
 log()  { printf '[deploy] %s\n' "$*"; }
 die()  { printf '[deploy] ERROR: %s\n' "$*" >&2; exit "${2:-2}"; }

@@ -14,8 +14,11 @@ set -euo pipefail
 #   8. daemon.json.example: JSON valido, IPv6/ip6tables attivi, no pool IPv4
 #   9. prompt-bloat: due misure separate (byte/righe/token stimati):
 #      (a) intera .ai/ storico incluso; (b) set minimo caricato 06:00
-#      (AGENTS.md + CONTEXT/NETWORK/QUEUE/RUNBOOK + prompts, escluso REPORT.md)
+#      (AGENTS.md + CONTEXT/NETWORK/QUEUE/RUNBOOK + prompts, esclusi
+#      REPORT.md e onboarding.md)
 #  10. line endings: nessun file tracciato con CRLF nel working tree
+#  11. template pubblico: solo validate.yml attivo, nessun deploy/CODEOWNERS
+#      o PULL_REQUEST_TEMPLATE attivo in .github/ (esempi in examples/ci/)
 #
 # Uso:
 #   scripts/validate-static.sh [--strict]
@@ -298,7 +301,7 @@ else
   fail "$DAEMON_JSON assente"
 fi
 
-echo "== 9. Prompt bloat: .ai/ completo vs set 06:00 =="
+echo "== 9. Prompt bloat: .ai/ completo vs set 06:00 (esclusi REPORT.md e onboarding.md) =="
 measure_ai_set() {
   local f b l
   MEASURE_COUNT=0; MEASURE_BYTES=0; MEASURE_LINES=0
@@ -318,10 +321,14 @@ measure_ai_set "${full_ai[@]}"
 full_count=$MEASURE_COUNT; full_bytes=$MEASURE_BYTES; full_lines=$MEASURE_LINES; full_tokens=$MEASURE_TOKENS
 echo "prompt-bloat (a) intera .ai/ (storico REPORT.md incluso): ${full_count} file, ${full_bytes} byte, ${full_lines} righe, ~${full_tokens} token"
 
-daily_ai=( AGENTS.md .ai/CONTEXT.md .ai/NETWORK.md .ai/QUEUE.md .ai/RUNBOOK.md .ai/prompts/*.md )
+daily_ai=( AGENTS.md .ai/CONTEXT.md .ai/NETWORK.md .ai/QUEUE.md .ai/RUNBOOK.md )
+for f in .ai/prompts/*.md; do
+  [ "$f" = ".ai/prompts/onboarding.md" ] && continue
+  [ -f "$f" ] && daily_ai+=("$f")
+done
 measure_ai_set "${daily_ai[@]}"
 daily_count=$MEASURE_COUNT; daily_bytes=$MEASURE_BYTES; daily_lines=$MEASURE_LINES; daily_tokens=$MEASURE_TOKENS
-echo "prompt-bloat (b) set minimo caricato 06:00 (AGENTS.md + CONTEXT/NETWORK/QUEUE/RUNBOOK + prompts; escluso .ai/REPORT.md): ${daily_count} file, ${daily_bytes} byte, ${daily_lines} righe, ~${daily_tokens} token"
+echo "prompt-bloat (b) set minimo caricato 06:00 (AGENTS.md + CONTEXT/NETWORK/QUEUE/RUNBOOK + prompts; esclusi .ai/REPORT.md e .ai/prompts/onboarding.md): ${daily_count} file, ${daily_bytes} byte, ${daily_lines} righe, ~${daily_tokens} token"
 echo "limiti: ${AI_MAX_BYTES} byte / ${AI_MAX_LINES} righe / ${AI_MAX_TOKENS} token"
 
 if [ "$daily_bytes" -gt "$AI_MAX_BYTES" ]; then fail "prompt bloat set giornaliero: byte $daily_bytes > $AI_MAX_BYTES"; fi
@@ -346,6 +353,39 @@ if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/n
   fi
 else
   skip "git non disponibile per git ls-files --eol"
+fi
+
+echo "== 11. Template pubblico: nessun deploy/CODEOWNERS attivo in .github/ =="
+if [ -d .github/workflows ]; then
+  bad_workflows=""
+  for wf in .github/workflows/*; do
+    [ -f "$wf" ] || continue
+    if [ "$(basename "$wf")" != "validate.yml" ]; then
+      bad_workflows="${bad_workflows} ${wf}"
+    fi
+  done
+  if [ -n "$bad_workflows" ]; then
+    fail "workflow non-validate attivi nel template pubblico:${bad_workflows} (spostare in examples/ci/)"
+  else
+    pass "unico workflow attivo: .github/workflows/validate.yml"
+  fi
+  if [ -f .github/workflows/validate.yml ] && grep -Ev '^[[:space:]]*#' .github/workflows/validate.yml | grep -Eq 'self-hosted|deploy-changed-stacks|drift-check|runs-on:.*production'; then
+    fail "validate.yml contiene riferimenti attivi a runner self-hosted/deploy/drift non ammessi nel template pubblico"
+  else
+    pass "validate.yml senza deploy/drift/self-hosted attivi"
+  fi
+else
+  fail ".github/workflows/validate.yml assente"
+fi
+for active_owner in .github/CODEOWNERS CODEOWNERS .github/PULL_REQUEST_TEMPLATE.md; do
+  if [ -e "$active_owner" ]; then
+    fail "$active_owner attivo nel template pubblico (usare examples/ci/)"
+  fi
+done
+if [ -e .github/CODEOWNERS ] || [ -e CODEOWNERS ] || [ -e .github/PULL_REQUEST_TEMPLATE.md ]; then
+  true
+else
+  pass "nessun CODEOWNERS/PULL_REQUEST_TEMPLATE attivo in .github/"
 fi
 
 echo

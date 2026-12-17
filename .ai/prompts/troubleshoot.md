@@ -15,7 +15,7 @@
 ```bash
 scripts/collect-snapshot.sh --stdout
 scripts/check-drift.sh --critical-only
-scripts/check-network-policy.sh --base origin/main --head HEAD
+scripts/check-network-policy.sh --base main --head HEAD
 scripts/validate-static.sh
 ```
 

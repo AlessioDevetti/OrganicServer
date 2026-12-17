@@ -68,7 +68,7 @@ curl -4 --max-time 3 https://<fqdn-oauth-esempio>   # atteso: fallimento in ipv6
    ```
    Anche con eccezione, non esporre porte IPv4 in ingresso: l'agente/policy check rifiuta violazioni `ingress` con scope `egress-only`.
 3. **`ingress-and-egress`** solo con necessità provata (client IPv4-only che devono raggiungere il servizio): richiede regole firewall IPv4 esplicite, binding IPv4 documentati e scadenza ravvicinata. Da evitare come default.
-4. Policy scadute: `scripts/check-network-policy.sh --check-expiry --base origin/main` fallisce oltre `review_after`; il job schedulato di manutenzione segnala anche le scadenze entro 30 giorni.
+4. Policy scadute: `scripts/check-network-policy.sh --check-expiry --base main` fallisce oltre `review_after`; l'eventuale job schedulato opzionale di manutenzione segnala anche le scadenze entro 30 giorni.
 
 ## 4. Controllo statico e parser
 
@@ -76,4 +76,4 @@ curl -4 --max-time 3 https://<fqdn-oauth-esempio>   # atteso: fallimento in ipv6
 
 Oltre a IPv4 (`0.0.0.0`, binding IPv4, subnet RFC 1918, `ipv4_address`, `enable_ipv4: true`, masquerade IPv4, `ports:` senza `[::]`), il check blocca sempre (non copribile da eccezione di rete nel Compose PR): `network_mode/pid/ipc/uts: host`, `privileged: true`, `cap_add` larghi (`ALL`, `SYS_ADMIN`, `NET_ADMIN`, `SYS_PTRACE`, `SYS_MODULE`), bind-mount di path critici (`/`, `/etc`, `/proc`, `/sys`, `/boot`, `docker.sock`). Eventuali eccezioni future richiedono approvazione umana esplicita su file protetto.
 
-La policy è sempre letta da `origin/main`, mai dalla PR/MR. Se `network-policy.yml` manca su `origin/main` il check fallisce **strict fail-hard** (exit `2`); il flag `--allow-missing-base-policy` / repository variable `ALLOW_MISSING_BASE_POLICY=true` è ammesso solo per il bootstrap della prima PR e va rimosso dopo il merge.
+La policy è sempre letta dal branch base di riferimento (`main` locale in modalità offline-first; `origin/main` quando usato in CI remota), mai dal branch della proposta/PR. Se `network-policy.yml` manca sul branch base il check fallisce **strict fail-hard** (exit `2`); il flag `--allow-missing-base-policy` / repository variable `ALLOW_MISSING_BASE_POLICY=true` è ammesso solo per il bootstrap iniziale e va rimosso dopo il merge.

@@ -11,15 +11,15 @@
 3. Chiarisci i requisiti mancanti: nome stack/servizio, rete `edge` vs `internal`, segreti/variabili, porta interna, volume persistente, UID/GID, versione immagine, eventuali dipendenze IPv4-only.
 4. Esegui `scripts/preflight.sh` (read-only). Non proseguire in caso di blocco.
 
-## 1. Branch e file
+## 1. Branch e file (locale/offline)
 
 ```bash
-git fetch origin
-git switch -c "ai/<nome-stack>" origin/main
+git switch main
+git switch -c "ai/<nome-stack>"
 cp -r stacks/_template "stacks/<nome-stack>"
 ```
 
-Modifica **solo** file sotto `stacks/<nome-stack>/`; non toccare `.ai/`, `scripts/`, `network-policy.yml`, CI o configurazioni Tier 3.
+Modifica **solo** file sotto `stacks/<nome-stack>/`; non toccare `.ai/`, `scripts/`, `network-policy.yml`, CI/Tier 3. Nessun push su remote pubblici.
 
 ## 2. Immagine e indirizzi IPv6-only
 
@@ -36,11 +36,11 @@ Mantieni in `stacks/<nome-stack>/compose.yml`: `user` non-root esplicito; `secur
 
 ```bash
 scripts/validate-static.sh
-scripts/check-network-policy.sh --base origin/main --head HEAD
-scripts/check-protected-paths.sh --base origin/main --head HEAD --head-branch "$(git branch --show-current)"
+scripts/check-network-policy.sh --base main --head HEAD
+scripts/check-protected-paths.sh --base main --head HEAD --head-branch "$(git branch --show-current)"
 ```
 
-Commit atomico (`feat(stacks): add hardened IPv6-only <stack> stack`), push del solo branch `ai/*` (mai `main`, mai `--force`) e apri/aggiorna la PR/MR con `.github/PULL_REQUEST_TEMPLATE.md`: tier coinvolti, stato rete (`ipv6-only` o eccezione dual-stack approvata su `main`), servizi impattati/da riavviare, piano di rollback, output grezzi dei check. **Non fare merge e non eseguire deploy** (`docker compose up`, `restart`, `systemctl`, firewall, apt sono vietati all'agente).
+Commit atomico (`feat(stacks): add hardened IPv6-only <stack> stack`) sul branch locale, senza push su remote pubblici. Riepilogo per l'umano (template opzionale `examples/ci/github-actions/PULL_REQUEST_TEMPLATE.md`): tier, stato rete (`ipv6-only` o eccezione dual-stack approvata su `main`), servizi impattati/riavvio, piano di rollback, output grezzi check. **Non fare merge su `main` e non eseguire deploy** (`docker compose up`, `restart`, `systemctl`, firewall, apt vietati all'agente); l'umano approva e applica con `scripts/deploy-changed-stacks.sh <before_sha> HEAD`.
 
 ## Divieti specifici
 

@@ -13,8 +13,8 @@
 ## 1. Modificare solo lo stack in un branch `ai/*`
 
 ```bash
-git fetch origin
-git switch -c "ai/<topic>" origin/main   # oppure aggiorna il branch ai/* esistente
+git switch main
+git switch -c "ai/<topic>"   # oppure aggiorna il branch ai/* esistente
 ```
 
 - Individua `stacks/<stack>/compose.yml` e confronta con lo snapshot/contesto (la divergenza è anomalia da riportare).
@@ -26,13 +26,13 @@ git switch -c "ai/<topic>" origin/main   # oppure aggiorna il branch ai/* esiste
 
 ```bash
 scripts/validate-static.sh
-scripts/check-network-policy.sh --base origin/main --head HEAD
-scripts/check-protected-paths.sh --base origin/main --head HEAD --head-branch "$(git branch --show-current)"
+scripts/check-network-policy.sh --base main --head HEAD
+scripts/check-protected-paths.sh --base main --head HEAD --head-branch "$(git branch --show-current)"
 ```
 
-Commit atomico (`chore(stacks): update <stack> to <version>`), push del solo branch `ai/*` e apri/aggiorna la PR/MR con il template (tier, stato rete, servizi impattati/da riavviare, piano di rollback, output check). Se il run giornaliero non ha modifiche necessarie, non aprire PR vuote: chiudi in stato OK.
+Commit atomico (`chore(stacks): update <stack> to <version>`) sul branch locale, senza push su remote pubblici; riepilogo per l'umano (template opzionale `examples/ci/github-actions/PULL_REQUEST_TEMPLATE.md`). Se il run giornaliero non ha modifiche necessarie, non creare branch/commit vuoti: chiudi in stato OK.
 
-**Deploy, healthcheck e rollback runtime sono eseguiti esclusivamente dalla pipeline sul branch protetto** (`scripts/deploy-changed-stacks.sh`); l'agente non esegue `docker compose pull/up/restart`, `systemctl`, rollback o modifiche di volumi. Per il rollback di configurazione l'operatore/CI usa il commit sano; `git revert` non ripristina migrazioni DB/volumi.
+**Deploy, healthcheck e rollback runtime sono eseguiti esclusivamente dall'operatore/pipeline su `main`** (`scripts/deploy-changed-stacks.sh <before_sha> HEAD`); l'agente non esegue merge, `docker compose pull/up/restart`, `systemctl`, rollback o modifiche volumi. Per il rollback di configurazione si usa il commit sano; `git revert` non ripristina migrazioni DB/volumi.
 
 ## Divieti specifici
 

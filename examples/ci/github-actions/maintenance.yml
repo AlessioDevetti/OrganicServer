@@ -1,5 +1,11 @@
 name: maintenance
 
+# ESEMPIO OPZIONALE per piattaforma remota privata (GitHub Actions).
+# Non attivo nel template pubblico. Separazione:
+#  - policy-expiry: controllo scadenze review_after su ubuntu-latest (nessun host)
+#  - drift-check:  solo main, read-only, runner self-hosted production
+# In alternativa al drift-check remoto usare un timer systemd locale sul
+# server Debian (scripts/check-drift.sh --base main, con OnFailure=notify).
 on:
   schedule:
     - cron: "30 6 * * *"
@@ -9,8 +15,6 @@ permissions:
   contents: read
 
 jobs:
-  # Controllo scadenze eccezioni dual-stack: SOLO ubuntu-latest,
-  # nessun host/segreto di produzione (ref main).
   policy-expiry:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
@@ -33,11 +37,6 @@ jobs:
           git fetch origin main:refs/remotes/origin/main
           bash scripts/check-network-policy.sh --check-expiry --base origin/main
 
-  # Drift check reale dei file applicati sull'host vs ultimo commit di main.
-  # Separato dal controllo scadenze: gira SOLO su main e SOLO in lettura sul
-  # runner self-hosted di produzione (nessun deploy/segreti). In alternativa
-  # può essere eseguito da un timer systemd locale sul server Debian
-  # (check-drift.sh --base origin/main, con OnFailure=notify).
   drift-check:
     if: github.ref == 'refs/heads/main'
     runs-on: [self-hosted, linux, production]

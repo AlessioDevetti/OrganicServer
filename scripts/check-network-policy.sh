@@ -3,8 +3,10 @@ set -euo pipefail
 # ======================================================================
 # OrganicServer — check-network-policy.sh
 #
-# Applica network-policy.yml (letto SEMPRE dal branch protetto di base,
-# default origin/main, MAI dal branch della PR/MR).
+# Applica network-policy.yml (letto SEMPRE dal branch di base di
+# riferimento, MAI dal branch della PR/MR).
+# Default base: main locale (offline-first), fallback origin/main per CI
+# remota; override con --base <ref>.
 #
 # Regola: default ipv6-only senza NAT. Configurazioni IPv4 nei Compose
 # (0.0.0.0, binding IPv4, subnet RFC 1918, ipv4_address,
@@ -73,7 +75,10 @@ case "$PARSER_PREF" in
 esac
 
 if [ -z "$BASE" ]; then
-  if git rev-parse --verify --quiet origin/main >/dev/null; then
+  # Offline-first: base = main locale; fallback origin/main per CI remota.
+  if git rev-parse --verify --quiet main >/dev/null; then
+    BASE="main"
+  elif git rev-parse --verify --quiet origin/main >/dev/null; then
     BASE="origin/main"
   else
     BASE="main"
