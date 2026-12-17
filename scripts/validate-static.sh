@@ -104,14 +104,21 @@ if command -v systemd-analyze >/dev/null 2>&1; then
   if [ "${#unit_files[@]}" -eq 0 ]; then
     skip "nessuna unit in infra/systemd/"
   else
+    unit_tmp="$(mktemp -d 2>/dev/null || mktemp -d -t organic-units)"
     for u in "${unit_files[@]}"; do
-      if systemd-analyze verify "$u" >/dev/null 2>&1; then
+      # Verifica sintassi/direttive con path del repository rimappati, così
+      # non fallisce per ExecStart assente in CI. Le unit reali restano
+      # installate dall'operatore in /etc/systemd/system.
+      tmp_unit="$unit_tmp/$(basename "$u")"
+      sed "s#/opt/organic-server#$REPO_ROOT#g" "$u" > "$tmp_unit"
+      if systemd-analyze verify "$tmp_unit" >/dev/null 2>&1; then
         pass "systemd-analyze verify $u"
       else
         fail "systemd-analyze verify $u"
-        systemd-analyze verify "$u" >&2 || true
+        systemd-analyze verify "$tmp_unit" >&2 || true
       fi
     done
+    rm -rf "$unit_tmp"
   fi
 else
   skip "systemd-analyze non installato"
@@ -186,19 +193,19 @@ while IFS= read -r f; do
     *.md|docs/*|logs/*|runtime/*|.git/*) continue ;;
   esac
   # IPv4 non appartenenti ai range di documentazione o loopback.
-  grep -nEo '\b([0-9]{1,3}\.){3}[0-9]{1,3}\b' "$f" 2>/dev/null | while IFS= read -r hit; do
-    ip="${hit##*:}"
+  { grep -nEo '\b([0-9]{1,3}\.){3}[0-9]{1,3}\b' "$f" 2>/dev/null || true; } | while IFS= read -r hit; do
+    line="${hit%%:*}"; ip="${hit#*:}"
     case "$ip" in
       0.0.0.0|127.0.0.1|192.0.2.*|198.51.100.*|203.0.113.*) ;;
-      *) printf '%s:%s: IPv4 non documentale\n' "$f" "${hit%%:*}" >> "$ip_hits" ;;
+      *) printf '%s:%s: IPv4 non documentale\n' "$f" "$line" >> "$ip_hits" ;;
     esac
   done
   # IPv6: consentiti 2001:db8::/32, ULA fd00::/8, loopback/unspecified.
-  grep -nEo '([0-9a-fA-F]{1,4}:){2,}[0-9a-fA-F:]*' "$f" 2>/dev/null | while IFS= read -r hit; do
-    ip="${hit##*:}"
+  { grep -nEo '([0-9a-fA-F]{1,4}:){2,}[0-9a-fA-F:]*' "$f" 2>/dev/null || true; } | while IFS= read -r hit; do
+    line="${hit%%:*}"; ip="${hit#*:}"
     case "$ip" in
-      2001:db8:*|fd*:*|::1|::) ;;
-      *) printf '%s:%s: IPv6 non documentale\n' "$f" "${hit%%:*}" >> "$ip_hits" ;;
+      2001:db8:*|fd*:*|::1|::|2001:db8::) ;;
+      *) printf '%s:%s: IPv6 non documentale (%s)\n' "$f" "$line" "$ip" >> "$ip_hits" ;;
     esac
   done
 done < <(git ls-files -- 'stacks/*' 'config/*' 'scripts/*' '*.yml' '*.yaml' '*.json' '*.example' '*.nft' '*.sh' | grep -v '^scripts/validate-static.sh$' || true)

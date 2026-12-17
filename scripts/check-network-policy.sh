@@ -405,7 +405,7 @@ BEGIN {
     val = lower; sub(/^enable_ipv4:[ \t]*/, "", val); val = trim(val);
     if (val ~ /^(true|yes|on|1)$/) flag("network", "enable_ipv4 attivo: " trimmed);
   } else if (lower ~ /^gateway_mode_ipv4:[ \t]*isolated/) {
-    : # isolamento IPv4: non apre IPv4
+    # isolamento IPv4: non apre IPv4
   } else if (lower ~ /^host_ip:[ \t]*/) {
     val = trimmed; sub(/^[^:]*:[ \t]*/, "", val); val = unquote(val);
     if (has_ipv4(val) || val == "0.0.0.0") flag("ingress", "host_ip IPv4: " trimmed);
