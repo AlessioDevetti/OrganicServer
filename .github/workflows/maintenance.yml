@@ -17,7 +17,15 @@ jobs:
         with:
           fetch-depth: 0
           ref: main
+      - name: Install parser strutturato
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq python3-yaml libjson-pp-perl
+          python3 -c 'import yaml'
       - name: Check scadenze review_after
+        env:
+          NETWORK_POLICY_PARSER: structured
         run: |
           set -euo pipefail
           git fetch origin main:refs/remotes/origin/main

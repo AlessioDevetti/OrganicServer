@@ -5,6 +5,8 @@ Wants=network-online.target
 After=network-online.target docker.service
 OnFailure=organic-notify-failure@%n.service
 # Timer 06:00: vedi organic-agent.timer. Dead man's switch esterno in docs/.
+# Target: Debian (systemd). Exit 75 (LLM non disponibile oltre soglia, solo se
+# notify-failure.sh fallisce) NON è trattato come successo: attiva OnFailure=.
 
 [Service]
 Type=oneshot
@@ -13,8 +15,6 @@ Group=organic-agent
 WorkingDirectory=/opt/organic-server
 EnvironmentFile=-/etc/organic-server/agent.env
 ExecStart=/opt/organic-server/scripts/run-agent-daily.sh
-# 75 = API LLM irraggiungibile/rate limit: nessun rollback, nessuno stato sporco.
-SuccessExitStatus=75
 TimeoutStopSec=60
 KillMode=mixed
 KillSignal=SIGTERM

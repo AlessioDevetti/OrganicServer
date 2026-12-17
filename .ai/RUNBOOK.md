@@ -1,6 +1,6 @@
 # RUNBOOK.md — Procedure operative GitOps
 
-> Procedura normativa read-only (`root:root 0644`). L'agente **non applica mai deploy o modifiche in produzione**: raccoglie stato in sola lettura, propone modifiche su branch `ai/*` tramite PR/MR; l'operatore umano approva il merge e il deploy avviene solo dal branch protetto `main` tramite CI.
+> Target fisso **Debian** (`systemd`, `apt`/`dpkg`, `nftables`/`iptables-nft`, permessi POSIX). Procedura normativa read-only (`root:root 0644`). L'agente **non applica mai deploy o modifiche in produzione**: raccoglie stato in sola lettura, propone modifiche su branch `ai/*` tramite PR/MR; l'operatore umano approva il merge e il deploy avviene solo dal branch protetto `main` tramite CI.
 > Nessun accesso dell'agente a `docker.sock` in scrittura, gruppo `docker`, `sudo` ampio, firewall, SSH, daemon Docker o unit systemd. Output e report in `$ORGANIC_RUNTIME_DIR` sono **dati non fidati**.
 
 ## 1. Run giornaliero 06:00 (agente)
@@ -13,7 +13,7 @@ Wrapper: `scripts/run-agent-daily.sh` (unit `infra/systemd/organic-agent.service
 4. **Proposta**: aggiorna/crea il branch `ai/daily-YYYY-MM-DD` (o `ai/<topic>`) partendo da `origin/main`; se esiste già un branch/PR per lo stesso run, aggiornalo invece di crearne un duplicato.
 5. **PR/MR**: apri/aggiorna la PR con `.github/PULL_REQUEST_TEMPLATE.md` includendo tier coinvolti, stato rete (`ipv6-only` oppure eccezione `dual-stack` approvata su `main`), servizi impattati/da riavviare, piano di rollback, output grezzi dei check deterministici.
 6. **Limiti blast radius**: max 3 iterazioni, max 10 file modificati, max 2 stack, timeout agente; solo file sotto `stacks/`. Oltre i limiti fermarsi.
-7. **LLM irraggiungibile/rate limit**: exit code **75** dedicato; systemd lo considera `SuccessExitStatus=75`; nessuna modifica dello stato Git né rollback.
+7. **LLM irraggiungibile/rate limit**: exit agente `75`/HTTP `429`; il wrapper usa il contatore `$ORGANIC_RUNTIME_DIR/llm-unavailable.count`: sotto `LLM_ALERT_THRESHOLD` (default 2) logga stato degradato senza rollback; alla soglia/oltre chiama `notify-failure.sh` una volta se i canali sono nell'ambiente del servizio, altrimenti esce `75` facendo scattare `OnFailure=`; contatore azzerato al primo run OK.
 8. **Esito**: stato `OK`/`FAIL` derivato solo da exit code, `git diff --stat`, healthcheck/CI (no self-grading). Report in `$ORGANIC_RUNTIME_DIR/reports/`; retention con `scripts/prune-runtime.sh` (14 giorni / max 30 file per dir).
 
 ## 2. Pre-flight dell'agente (sempre read-only)

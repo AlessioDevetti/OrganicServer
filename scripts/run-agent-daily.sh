@@ -13,20 +13,29 @@ set -euo pipefail
 #   -> invocazione agente (timeout, SIGTERM inoltrato) -> post-check
 #   blast radius locale -> retention/heartbeat runtime.
 #
-# Codice di uscita dedicato:
-#   75 = API LLM irraggiungibile / rate limit (systemd: SuccessExitStatus=75).
-#        Nessuna modifica allo stato Git né rollback vengono eseguiti.
+# LLM non disponibile / rate limit (exit agente 75 o HTTP 429):
+#   contatore persistente in $ORGANIC_RUNTIME_DIR/llm-unavailable.count.
+#   - sotto soglia LLM_ALERT_THRESHOLD (default 2 run consecutivi):
+#     stato degradato loggato, exit 0, nessun rollback/alert;
+#   - alla soglia e oltre: chiama notify-failure.sh una volta se i canali
+#     sono presenti nell'ambiente del servizio; se l'invio riesce esce 0
+#     (nessun doppio alert), altrimenti (o se i canali sono solo in
+#     /etc/organic-server/notify.env caricato dalla unit di alert) esce 75
+#     così scatta OnFailure= di systemd. Il contatore viene azzerato al
+#     primo run OK.
 #
 # Env principali (da /etc/organic-server/agent.env, root 0600):
 #   ORGANIC_RUNTIME_DIR=/var/lib/organic-server/runtime
 #   ORGANIC_AGENT_WORKDIR=/var/lib/organic-server/agent-work
 #   ORGANIC_AGENT_CMD="opencode run ..."
 #   AGENT_TIMEOUT=900
+#   LLM_ALERT_THRESHOLD=2
 #   ORGANIC_MAX_CHANGED_FILES=10  ORGANIC_MAX_STACKS=2
 #   ORGANIC_MAX_ITERATIONS=3
 #   IPV6_PROBE_HOST (opzionale, es. hostname documentale o reale configurato)
 #
-# Exit code: 0 oppure codice agente; 75 LLM non disponibile; 1 precheck/errore.
+# Exit code: 0 (OK o degradato sotto soglia); 75 solo fallback alert LLM;
+#            altro codice agente o 1 precheck/errore.
 # ======================================================================
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -42,6 +51,9 @@ MIN_FREE_MB="${MIN_FREE_MB:-1024}"
 MAX_DISK_USED_PCT="${MAX_DISK_USED_PCT:-90}"
 LOCK_FILE="${AGENT_LOCK_FILE:-$RUNTIME_DIR/agent.lock}"
 LLM_UNAVAILABLE_CODE=75
+LLM_ALERT_THRESHOLD="${LLM_ALERT_THRESHOLD:-2}"
+case "$LLM_ALERT_THRESHOLD" in ''|*[!0-9]*|0) LLM_ALERT_THRESHOLD=2 ;; esac
+LLM_COUNTER_FILE="$RUNTIME_DIR/llm-unavailable.count"
 
 log() { printf '[agent-daily] %s\n' "$*"; }
 die() { printf '[agent-daily] ERROR: %s\n' "$*" >&2; exit 1; }
@@ -142,11 +154,48 @@ export ORGANIC_MAX_ITERATIONS="$MAX_ITERATIONS"
 export ORGANIC_MAX_CHANGED_FILES="$MAX_CHANGED_FILES"
 export ORGANIC_MAX_STACKS="$MAX_STACKS"
 
+# --- Gestione LLM non disponibile / rate limit -----------------------
+handle_llm_unavailable() {
+  local reason="$1" count=0 notify_rc=0
+  if [ -f "$LLM_COUNTER_FILE" ]; then
+    count="$(tr -d '[:space:]' < "$LLM_COUNTER_FILE" 2>/dev/null || echo 0)"
+  fi
+  case "$count" in ''|*[!0-9]*) count=0 ;; esac
+  count=$((count + 1))
+  printf '%s\n' "$count" > "$LLM_COUNTER_FILE.tmp" && mv "$LLM_COUNTER_FILE.tmp" "$LLM_COUNTER_FILE"
+  if [ "$count" -lt "$LLM_ALERT_THRESHOLD" ]; then
+    log "LLM non disponibile ($reason): run degradato $count/$LLM_ALERT_THRESHOLD consecutivi; nessun alert/rollback"
+    return 0
+  fi
+  log "LLM non disponibile ($reason): $count run consecutivi >= soglia $LLM_ALERT_THRESHOLD; invio alert deterministico"
+  if [ -n "${NOTIFY_WEBHOOK_URL:-}${TELEGRAM_BOT_TOKEN:-}${NOTIFY_MAIL_TO:-}" ] && [ -x "$REPO_ROOT/scripts/notify-failure.sh" ]; then
+    "$REPO_ROOT/scripts/notify-failure.sh" --source "agent-llm" \
+      --message "LLM API non disponibile/rate limit per $count run consecutivi ($reason); unit organic-agent.service" || notify_rc=$?
+  else
+    # I canali sono normalmente in /etc/organic-server/notify.env (root 0600),
+    # caricato dalla unit organic-notify-failure@: non li esponiamo all'agente.
+    log "canali notifica non presenti nell'ambiente del servizio o notify-failure.sh assente: delego a OnFailure="
+    notify_rc=1
+  fi
+  if [ "$notify_rc" -eq 0 ]; then
+    log "alert gestito via notify-failure.sh; exit 0 per evitare doppio alert OnFailure"
+    return 0
+  fi
+  log "alert delegato a OnFailure= (exit 75)"
+  return 75
+}
+
+reset_llm_counter() {
+  printf '0\n' > "$LLM_COUNTER_FILE.tmp" && mv "$LLM_COUNTER_FILE.tmp" "$LLM_COUNTER_FILE"
+}
+
 # --- Invocazione agente ----------------------------------------------
 AGENT_CMD="${ORGANIC_AGENT_CMD:-opencode run}"
 if ! command -v "${AGENT_CMD%% *}" >/dev/null 2>&1; then
   log "comando agente non trovato: ${AGENT_CMD%% *}"
-  exit 75
+  llm_rc=0
+  handle_llm_unavailable "comando agente assente" || llm_rc=$?
+  exit "$llm_rc"
 fi
 
 log "avvio agente (timeout ${AGENT_TIMEOUT}s, max ${MAX_ITERATIONS} iterazioni, max ${MAX_CHANGED_FILES} file / ${MAX_STACKS} stack)"
@@ -170,8 +219,9 @@ if [ "$TERM_RECEIVED" -eq 1 ]; then
 fi
 
 if [ "$rc" -eq "$LLM_UNAVAILABLE_CODE" ] || [ "$rc" -eq 429 ]; then
-  log "API LLM irraggiungibile o rate limit (exit $rc -> $LLM_UNAVAILABLE_CODE): nessuna modifica di stato/rollback"
-  exit "$LLM_UNAVAILABLE_CODE"
+  llm_rc=0
+  handle_llm_unavailable "exit agente $rc" || llm_rc=$?
+  exit "$llm_rc"
 fi
 
 if [ "$rc" -eq 124 ]; then
@@ -197,6 +247,7 @@ if printf '%s' "$branch" | grep -Eq '^ai/'; then
 fi
 
 # --- Heartbeat e retention finale ------------------------------------
+reset_llm_counter
 printf '%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$RUNTIME_DIR/last-success-utc.tmp" \
   && mv "$RUNTIME_DIR/last-success-utc.tmp" "$RUNTIME_DIR/last-success-utc"
 if [ -x "$REPO_ROOT/scripts/prune-runtime.sh" ]; then

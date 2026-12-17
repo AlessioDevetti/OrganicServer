@@ -1,21 +1,89 @@
 #!/usr/sbin/nft -f
 # OrganicServer - nftables baseline IPv6-only (default, no NAT).
 #
+# Target: Debian (nftables nativo + Docker con backend iptables-nft /
+# ip6tables-nft, catene DOCKER-USER in table ip filter e ip6 filter).
 # TIER 3: human operator only. The agent must never load or modify this file
 # on the host; it may only read the active ruleset and report.
 #
-# Default policy: IPv6-only, no NAT66 and no IPv4 NAT toward containers.
-# - Backend containers (internal network) are not reachable from outside.
-# - Only the reverse proxy publishes [::]:80/443 on the host, explicitly
-#   authorised; Docker publishing rules are constrained in DOCKER-USER.
-# - Dual-stack is opt-in only via an approved exception in network-policy.yml
-#   on main; add IPv4 rules ONLY for that exception and document scope
-#   (egress-only vs ingress-and-egress).
+# Modello di default:
+#   - IPv6-only senza NAT: nessun NAT66, nessun masquerade IPv4;
+#   - default-deny SIMMETRICO su IPv4 e IPv6 verso i container backend;
+#   - solo il reverse proxy espone porte IPv6 esplicite;
+#   - backend `internal` (br-internal) non raggiungibile dall'esterno;
+#   - IPv4 in ingresso ammesso SOLO per una eccezione `dual-stack` con
+#     scope `ingress-and-egress` approvata in network-policy.yml su main.
+#
+# Compatibilità Debian / Docker (verificare prima di applicare):
+#   - Docker su Debian usa di norma iptables-nft/ip6tables-nft (backend nft):
+#     controllare con `iptables-nft -V` e `update-alternatives --display iptables`.
+#   - Docker crea le tabelle `ip filter` e `ip6 filter` con le catene
+#     `DOCKER`, `DOCKER-USER`, `DOCKER-ISOLATION-STAGE-*`.
+#   - Le regole di filtro del traffico forwarded verso i container vanno
+#     messe nelle catene `DOCKER-USER` di ENTRAMBE le tabelle (`ip filter`
+#     e `ip6 filter`), che vengono attraversate PRIMA delle regole di
+#     pubblicazione di Docker. Il file applica un default-drop esplicito
+#     simmetrico in entrambe le catene, dopo `established,related`,
+#     l'egress da `br-edge` e le eccezioni esplicite.
+#   - Applicare SOLO dopo `systemctl is-active docker` (le catene devono
+#     esistere): questo file esegue `flush chain` su DOCKER-USER e poi
+#     riscrive le regole. Se si usa `nft -f` senza flush, le regole
+#     verrebbero accodate DOPO il RETURN di Docker e non avrebbero effetto.
 #
 # Review and adapt before applying (Tier 3):
 #   nft -c -f config/nftables/organic-docker.nft.example
 #   nft -f  config/nftables/organic-docker.nft.example
+#   nft list ruleset
+#   iptables-nft -S DOCKER-USER
+#   ip6tables-nft -S DOCKER-USER
 
+# --- Catene Docker DOCKER-USER (iptables-nft / ip6tables-nft) ---------
+flush chain ip filter DOCKER-USER
+flush chain ip6 filter DOCKER-USER
+
+# IPv4 forwarding verso i container: default drop.
+# Ammessi: established/related, egress dal bridge edge (necessario per
+# eventuali eccezioni egress-only IPv4 su reti abilitate) e soli ingressi
+# IPv4 esplicitamente approvati (scope ingress-and-egress).
+table ip filter {
+    chain DOCKER-USER {
+        ct state established,related accept
+        iifname "br-edge" accept
+
+        # Esempio eccezione dual-stack approvata (sostituire placeholder
+        # con indirizzo reale documentato in .ai/CONTEXT.md):
+        # ip daddr <REVERSE_PROXY_V4> tcp dport { 80, 443 } accept
+
+        drop
+    }
+}
+
+# IPv6 forwarding verso i container: default drop simmetrico.
+# Ammessi: established/related, ICMPv6 essenziale (ND/RA/PTB), egress
+# dal bridge edge, e solo il reverse proxy IPv6 su porte esplicite.
+# Il backend `internal` resta negato dal drop finale (nessuna eccezione).
+table ip6 filter {
+    chain DOCKER-USER {
+        ct state established,related accept
+        icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert, packet-too-big, destination-unreachable, time-exceeded, parameter-problem } accept
+        iifname "br-edge" accept
+
+        # Reverse proxy IPv6: uncomment and replace placeholders from
+        # .ai/CONTEXT.md; keep only explicit (address, port) pairs.
+        # ip6 daddr <REVERSE_PROXY_V6> tcp dport { 80, 443 } accept
+
+        # Backend `internal` IPv6: esplicitamente negato (oltre al default
+        # drop finale); nessuna regola di ingresso deve essere aggiunta qui.
+        # ip6 daddr <BACKEND_INTERNAL_V6_SUBNET> drop
+
+        drop
+    }
+}
+
+# --- Baseline host nativo (nftables inet) -----------------------------
+# Policy drop su input e forward per ENTRAMBE le famiglie. Le regole
+# DOCKER-USER sopra sono il punto di applicazione per il traffico
+# forwarded/pubblicato dei container; questa tabella e' la baseline host.
 table inet organic_docker {
     chain input {
         type filter hook input priority filter; policy drop;
@@ -24,16 +92,14 @@ table inet organic_docker {
         ct state established,related accept
         ct state invalid drop
 
-        # Essential ICMPv6: Neighbor Discovery, Router Advertisement, PMTUD.
+        # ICMPv6 essenziale: Neighbor Discovery, Router Advertisement, PMTUD.
         icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert, packet-too-big, destination-unreachable, time-exceeded, parameter-problem } accept
         icmpv6 type echo-request limit rate 10/second burst 20 packets accept
 
-        # Management access (SSH) is host-specific and IPv6-only by default.
-        # Add explicit allow rules only after confirming source prefixes:
-        #   tcp dport 22 ip6 saddr <MGMT_PREFIX_V6> accept
+        # Management access (SSH) IPv6, prefissi espliciti documentati.
+        # tcp dport 22 ip6 saddr <MGMT_PREFIX_V6> accept
 
-        # Reverse proxy published ports, IPv6 only.
-        # Replace <REVERSE_PROXY_V6> with the documented edge IPv6 address.
+        # Reverse proxy published ports, IPv6 only (sostituire placeholder).
         # ip6 daddr <REVERSE_PROXY_V6> tcp dport { 80, 443 } accept
     }
 
@@ -43,30 +109,21 @@ table inet organic_docker {
         ct state established,related accept
         ct state invalid drop
 
+        # ICMPv6 essenziale anche sul forwarding.
         icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert, packet-too-big, destination-unreachable, time-exceeded, parameter-problem } accept
         icmpv6 type echo-request limit rate 10/second burst 20 packets accept
+        icmp type { echo-request, destination-unreachable, time-exceeded, parameter-problem } limit rate 10/second burst 20 packets accept
 
-        # Backend `internal` network (br-internal) is isolated: no forward.
-        # Only explicitly authorised inbound IPv6 to edge services:
-        # ip6 daddr <EDGE_SERVICE_V6> tcp dport <PORT> accept
+        # Egress IPv6 nativo dai container esposti su edge.
+        iifname "br-edge" accept
+
+        # Ingress esterno IPv6 solo verso reverse proxy su porte esplicite:
+        # ip6 daddr <REVERSE_PROXY_V6> tcp dport { 80, 443 } accept
+
+        # Default-deny esplicito verso backend `internal` per ENTRAMBE le
+        # famiglie (in aggiunta alla policy drop): sostituire i placeholder
+        # con subnet/indirizzi reali da .ai/CONTEXT.md prima di applicare.
+        # ip6 daddr <BACKEND_INTERNAL_V6_SUBNET> drop
+        # ip  daddr <BACKEND_INTERNAL_V4_SUBNET> drop
     }
 }
-
-# DOCKER-USER runs before Docker's own permissive published-port rules.
-# It blocks IPv4 ingress toward containers by default when the host is
-# IPv6-only; Docker should not create IPv4 NAT rules for IPv6-only networks.
-# This template assumes Docker's `DOCKER-USER` chain exists (created by
-# Docker with iptables enabled). Validate compatibility before rollout.
-table ip filter {
-    chain DOCKER-USER {
-        # Drop all IPv4 forwarding toward containers (default IPv6-only).
-        # Explicit dual-stack exceptions require a human-approved policy
-        # exception and an explicit, documented rule before this drop.
-        ct state established,related accept
-        drop
-    }
-}
-
-# NOTE: if a future approved dual-stack exception uses egress-only IPv4,
-# NAT64/DNS64 at the gateway is preferred to per-container IPv4 NAT.
-# Add ingress IPv4 only with scope ingress-and-egress approved by the operator.

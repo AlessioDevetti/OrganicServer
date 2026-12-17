@@ -1,7 +1,7 @@
 # Network & Connectivity Guidelines — IPv6-only default, dual-stack opt-in
 
-> Normativo read-only (`root:root 0644`). Le modifiche sono solo umane via PR approvata (`CODEOWNERS`).
-> Policy dichiarativa: `network-policy.yml` sul branch protetto `main`. La CI (`scripts/check-network-policy.sh`) legge sempre la policy da `main`, mai dalla PR/MR.
+> Normativo read-only (`root:root 0644`). Target fisso **Debian** (`nftables`/`iptables-nft`, `systemd`). Le modifiche sono solo umane via PR approvata (`CODEOWNERS`).
+> Policy dichiarativa: `network-policy.yml` sul branch protetto `main`. La CI (`scripts/check-network-policy.sh`) legge sempre la policy da `main`, mai dalla PR/MR, con parser strutturato (`python3`+PyYAML o `yq`; fallback AWK solo con warning). Policy mancante su `main` = fail-hard (flag `--allow-missing-base-policy` solo bootstrap).
 
 ## 1. Management Plane Protection (Anti-Lockout)
 
@@ -15,6 +15,7 @@
   - `egress-only`: solo chiamate in uscita verso endpoint IPv4-only (preferire NAT64/DNS64).
   - `ingress-and-egress`: esposizione in ingresso su IPv4, da evitare salvo necessità provata.
 - Se un servizio/dipendenza richiede IPv4 senza eccezione approvata: l'agente **non** aggiunge binding, `ipv4_address`, `enable_ipv4: true`, subnet IPv4 o NAT; si ferma e propone nella PR/MR o issue alternative IPv6, NAT64/DNS64 o richiesta `egress-only`.
+- **Bypass host sempre vietati** (bloccati dalla CI, non copribili da eccezione di rete nel Compose): `network_mode`/`pid`/`ipc`/`uts: host`, `privileged: true`, `cap_add` larghi (`ALL`, `SYS_ADMIN`, `NET_ADMIN`, `SYS_PTRACE`, `SYS_MODULE`), bind-mount di `/`, `/etc`, `/proc`, `/sys`, `/boot` o `docker.sock`. Legittimi casi futuri richiedono approvazione umana su file protetto.
 - Requisito minimo Docker per reti IPv6-only: Docker Engine ≥ 27.0 e Docker Compose con supporto a `enable_ipv4: false` (verificare con `docker compose config`). Il daemon (`/etc/docker/daemon.json`) è Tier 3: template in `config/docker/daemon.json.example`.
 
 ## 3. Schema reti Docker (default IPv6-only)
@@ -59,7 +60,7 @@ Assegnare indirizzi IPv6 deterministici con `ipv6_address` (nessun DHCP/SLAAC):
 ## 7. nftables / DOCKER-USER (Tier 3, solo operatore)
 
 - Default deny su `input` e `forward` in tabella `inet`; consentire loopback, `established,related`, ICMPv6 essenziale (ND/RA/PTB) e le coppie `(indirizzo IPv6, porta)` autorizzate.
-- Catena `DOCKER-USER` (tabella `ip filter`) con default drop del forwarding IPv4 verso i container, salvo eccezione `dual-stack` approvata. Regole e template non auto-applicati: `config/nftables/organic-docker.nft.example` e `docs/network-ipv6-only.md`.
+- Su Debian Docker usa `iptables-nft`/`ip6tables-nft`: catene `DOCKER-USER` nelle tabelle `ip filter` **e** `ip6 filter` con default drop **simmetrico IPv4 e IPv6** del forwarding verso i container, salvo reverse proxy IPv6 esplicito ed eccezione `dual-stack` approvata. Regole e template non auto-applicati: `config/nftables/organic-docker.nft.example` e `docs/network-ipv6-only.md`.
 - Ogni modifica firewall/rete è Tier 3: l'agente può solo leggere il ruleset e riportare anomalie nella PR/MR o issue.
 
 ## 8. Verifiche read-only

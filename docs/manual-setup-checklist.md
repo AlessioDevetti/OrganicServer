@@ -1,6 +1,6 @@
 # Manual Setup Checklist — azioni che Git non può imporre
 
-> Tutto ciò che è nei file del repository è **dichiarativo**: questa checklist elenca le configurazioni lato piattaforma Git e lato host Debian che l'operatore umano deve applicare e verificare manualmente. Nessun comando qui va eseguito dall'agente AI; l'agente non ha privilegi di scrittura su host/Git settings.
+> Tutto ciò che è nei file del repository è **dichiarativo**: questa checklist elenca le configurazioni lato piattaforma Git e lato host **Debian** che l'operatore umano deve applicare e verificare manualmente. Target supportato esclusivamente Debian (`apt`/`dpkg`, `systemd`, `nftables`/`iptables-nft`, POSIX): nessuna procedura multi-distro. Nessun comando qui va eseguito dall'agente AI; l'agente non ha privilegi di scrittura su host/Git settings.
 
 ## 1. Branch protection su `main`
 
@@ -12,6 +12,7 @@ Configurare una branch protection rule / ruleset per `main`:
 - [ ] **Dismiss stale approvals** su nuovo commit; richiedere risoluzione delle conversazioni; vietare force-push e cancellazione branch.
 - [ ] **Nessun auto-merge** per l'account bot; l'account bot non deve poter approvare PR né fare merge.
 - [ ] Il job `deploy` deve girare **solo** su `main` (environment `production` con required reviewers se si vuole doppio controllo).
+- [ ] **Bootstrap iniziale della policy:** solo per la prima PR che introduce `network-policy.yml`, impostare la repository variable `ALLOW_MISSING_BASE_POLICY=true` (la CI passa `--allow-missing-base-policy`). Dopo il merge su `main` **rimuovere/azzerare** la variable: la CI deve girare strict fail-hard (exit `2`) se `network-policy.yml` manca su `origin/main`.
 
 ## 2. Account/token bot con privilegi minimi
 
@@ -27,6 +28,7 @@ Configurare una branch protection rule / ruleset per `main`:
 - [ ] Eseguire il runner con un utente POSIX dedicato (es. `organic-deploy`), separato da `organic-agent`; il runner ha accesso a Docker perché esegue il deploy, l'agente **no**.
 - [ ] Registrare label dedicate (es. `self-hosted`, `linux`, `production`) e limitare il runner alla sola repository OrganicServer (runner group ristretto, non condiviso con repo pubbliche).
 - [ ] Preferire runner effimero (container/VM ricreato per job) o pulire il workspace a ogni job; il workspace deploy deve essere un checkout pulito di `main`.
+- [ ] Sul runner Debian installare i tool di validazione: `apt-get install -y python3-yaml libjson-pp-perl shellcheck` (il job validate usa il parser strutturato obbligatorio, `NETWORK_POLICY_PARSER=structured`, e `validate-static.sh --strict`).
 - [ ] Environment `production`: deployment branches = solo `main`, eventuali required reviewers, secret di produzione confinati all'ambiente (non disponibili al job `validate` su PR).
 - [ ] Job `deploy`: `concurrency`/`resource_group` seriale (nessun deploy concorrente); trigger **manuale** (`workflow_dispatch`) di default. In `.github/workflows/ci.yml` è presente il blocco per abilitare `push` su `main` solo dopo rodaggio.
 - [ ] Permessi workflow: `contents: read` per il job validate (nessun accesso a segreti/host).
@@ -69,19 +71,20 @@ Configurare una branch protection rule / ruleset per `main`:
 
 ## 6. Firewall IPv6-only / DOCKER-USER e verifica esterna
 
-- [ ] Revisionare `config/nftables/organic-docker.nft.example` e la guida `docs/network-ipv6-only.md`; adattare i segnaposto `<...>` con gli indirizzi IPv6 reali registrati in `.ai/CONTEXT.md`.
-- [ ] Applicare in finestra di manutenzione (Tier 3 operatore): `nft -c -f <file>` poi `nft -f <file>`; assicurare che `DOCKER-USER` (tabella `ip filter`) blocchi il forwarding IPv4 verso i container di default e che ICMPv6 (ND/RA/PTB) non sia filtrato.
-- [ ] Verificare da **esterno** (rete IPv6 pubblica): porte reverse proxy raggiungibili su IPv6 (`curl -6`/`openssl s_client -6`), backend `internal` non raggiungibili, IPv4 non risponde per i servizi `ipv6-only`.
-- [ ] Verificare dall'host: `ss -6 -tulpn`, `ss -4 -tulpn`, `nft list ruleset`, `docker network inspect edge/internal` (attesi `EnableIPv6=true`, `EnableIPv4=false`, `internal` coerente).
-- [ ] Testare il blocco IPv4 e il passaggio IPv6; predisporre rollback firewall documentato e accesso out-of-band (console) per evitare lockout.
-- [ ] Applicare il template `config/docker/daemon.json.example` solo dopo verifica versione Docker Engine ≥ 27.0 e backup del file esistente (Tier 3).
+- [ ] Verificare su Debian il backend firewall di Docker: `iptables-nft -V`, `ip6tables-nft -V`, `update-alternatives --display iptables`, `nft list tables` (attese tabelle Docker `ip filter` e `ip6 filter` con catene `DOCKER-USER`). Docker su Debian usa `iptables-nft`/`ip6tables-nft`: non passare a `iptables-legacy`.
+- [ ] Revisionare `config/nftables/organic-docker.nft.example` e la guida `docs/network-ipv6-only.md`; adattare i segnaposto `<...>` con gli indirizzi IPv6 reali registrati in `.ai/CONTEXT.md`. Il template applica default-drop simmetrico IPv4 **e** IPv6 nelle catene `DOCKER-USER` di `ip filter` e `ip6 filter` (con `flush chain` prima delle regole), oltre alla tabella host `inet organic_docker`.
+- [ ] Applicare in finestra di manutenzione (Tier 3 operatore), **dopo** `systemctl is-active docker`: `nft -c -f config/nftables/organic-docker.nft.example` poi `nft -f ...`; assicurare che `DOCKER-USER` (`ip filter` e `ip6 filter`) blocchi il forwarding verso i backend di default, che ICMPv6 (ND/RA/PTB) non sia filtrato e che solo il reverse proxy IPv6 abbia regole di ingresso esplicite.
+- [ ] Verificare da **esterno** (rete IPv6 pubblica): porte reverse proxy raggiungibili su IPv6 (`curl -6`/`openssl s_client -6`), backend `internal` non raggiungibili **né su IPv6 né su IPv4**, IPv4 non risponde per i servizi `ipv6-only`.
+- [ ] Verificare dall'host: `ss -6 -tulpn`, `ss -4 -tulpn`, `nft list ruleset`, `iptables-nft -S DOCKER-USER`, `ip6tables-nft -S DOCKER-USER`, `docker network inspect edge internal` (attesi `EnableIPv6=true`, `EnableIPv4=false`, `internal` coerente).
+- [ ] Testare il blocco IPv4 e IPv6 verso i backend e il passaggio IPv6 del reverse proxy; predisporre rollback firewall documentato e accesso out-of-band (console) per evitare lockout.
+- [ ] Applicare il template `config/docker/daemon.json.example` (già validato staticamente da `scripts/validate-static.sh`: JSON valido, `ipv6`/`ip6tables` true, `fixed-cidr-v6` IPv6, nessun pool IPv4) solo dopo verifica versione Docker Engine ≥ 27.0 su Debian e backup di `/etc/docker/daemon.json` (Tier 3).
 
 ## 7. Heartbeat / dead man's switch esterno per il timer 06:00
 
 - [ ] Configurare un monitor esterno (es. servizio di cron monitoring/heartbeat o altro host) che si aspetti un ping giornaliero dopo le 06:00.
 - [ ] `scripts/run-agent-daily.sh` aggiorna `$ORGANIC_RUNTIME_DIR/last-success-utc` (e `last-invocation-utc`). Un job esterno (cron/timer sul monitor) verifica che `last-invocation-utc` sia recente e invia il heartbeat; oppure l'agente/runner chiama un endpoint heartbeat autorizzato.
 - [ ] Alert configurato su mancato heartbeat (timer non scattato, host spento, unit in errore); testare un miss simulato e la ricezione dell'alert.
-- [ ] `organic-agent.service` ha `OnFailure=organic-notify-failure@%n.service` per i fallimenti della unit; l'exit `75` (LLM non disponibile/rate limit) è `SuccessExitStatus=75` e non genera rollback/alert di failure applicativa.
+- [ ] `organic-agent.service` ha `OnFailure=organic-notify-failure@%n.service` per i fallimenti della unit. L'exit `75` (LLM non disponibile/rate limit) **non** è `SuccessExitStatus`: il wrapper `run-agent-daily.sh` incrementa `$ORGANIC_RUNTIME_DIR/llm-unavailable.count`; sotto `LLM_ALERT_THRESHOLD` (default 2) resta degradato senza rollback, alla soglia/oltre chiama `notify-failure.sh` una volta se i canali sono nell'ambiente del servizio, altrimenti esce `75` facendo scattare `OnFailure=` (la unit `organic-notify-failure@` carica `/etc/organic-server/notify.env`).
 - [ ] Verificare periodicamente che il timer sia attivo (`systemctl list-timers organic-agent.timer`) e che l'orologio/timezone dell'host siano corretti.
 
 ## 8. Verifica finale della catena di sicurezza

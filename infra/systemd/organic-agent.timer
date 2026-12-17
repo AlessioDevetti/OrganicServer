@@ -1,3 +1,4 @@
+# Target: Debian (systemd timer).
 [Unit]
 Description=OrganicServer daily agent run at 06:00 (GitOps proposal)
 Documentation=file:///opt/organic-server/docs/audit-restore-runbook.md

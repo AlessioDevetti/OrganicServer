@@ -11,7 +11,9 @@ set -euo pipefail
 #   5. immagini pinnate (no :latest / tag mobili / tag mancante)
 #   6. scansione segreti: gitleaks (se presente) + pattern minimi
 #   7. scansione IP non documentali in code/config
-#   8. prompt-bloat: soglia su AGENTS.md + .ai/ (byte, righe, token stimati)
+#   8. daemon.json.example: JSON valido, IPv6/ip6tables attivi, no pool IPv4
+#   9. prompt-bloat: soglia su AGENTS.md + .ai/ (byte, righe, token stimati)
+#  10. line endings: nessun file tracciato con CRLF nel working tree
 #
 # Uso:
 #   scripts/validate-static.sh [--strict]
@@ -24,6 +26,8 @@ set -euo pipefail
 #   AI_MAX_BYTES=131072  AI_MAX_LINES=2500  AI_MAX_TOKENS=32768
 #
 # Exit code: 0 = PASS, 1 = FAIL, 2 = errore d'uso.
+# Target: Debian (bash/GNU coreutils; python3 per verifica daemon.json se
+# presente, altrimenti SKIPPED).
 # ======================================================================
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -62,6 +66,22 @@ else
       bash -n "$s" >&2 || true
     fi
   done
+fi
+
+echo "== 1b. Sintassi analyzer Perl =="
+if [ -f scripts/lib/network_policy_analyzer.pl ]; then
+  if command -v perl >/dev/null 2>&1; then
+    if perl -c scripts/lib/network_policy_analyzer.pl >/dev/null 2>&1; then
+      pass "perl -c scripts/lib/network_policy_analyzer.pl"
+    else
+      fail "perl -c scripts/lib/network_policy_analyzer.pl"
+      perl -c scripts/lib/network_policy_analyzer.pl >&2 || true
+    fi
+  else
+    skip "perl non installato"
+  fi
+else
+  skip "scripts/lib/network_policy_analyzer.pl assente"
 fi
 
 echo "== 2. shellcheck =="
@@ -217,7 +237,57 @@ else
 fi
 rm -f "$ip_hits"
 
-echo "== 8. Prompt bloat in .ai/ =="
+echo "== 8. daemon.json.example (JSON + IPv6) =="
+DAEMON_JSON="config/docker/daemon.json.example"
+if [ -f "$DAEMON_JSON" ]; then
+  if command -v python3 >/dev/null 2>&1 && python3 -c 'import json' >/dev/null 2>&1; then
+    if python3 - "$DAEMON_JSON" <<'PY'
+import json
+import sys
+
+path = sys.argv[1]
+try:
+    with open(path, encoding="utf-8") as fh:
+        data = json.load(fh)
+except Exception as exc:
+    print(f"daemon.json non valido: {exc}", file=sys.stderr)
+    sys.exit(1)
+if not isinstance(data, dict):
+    print("daemon.json deve essere un oggetto JSON", file=sys.stderr)
+    sys.exit(1)
+if data.get("ipv6") is not True:
+    print("daemon.json: 'ipv6' deve essere true", file=sys.stderr)
+    sys.exit(1)
+if data.get("ip6tables") is not True:
+    print("daemon.json: 'ip6tables' deve essere true", file=sys.stderr)
+    sys.exit(1)
+cidr = data.get("fixed-cidr-v6")
+if not isinstance(cidr, str) or ":" not in cidr:
+    print("daemon.json: 'fixed-cidr-v6' IPv6 mancante/non valido", file=sys.stderr)
+    sys.exit(1)
+pools = data.get("default-address-pools")
+if isinstance(pools, list):
+    for pool in pools:
+        if isinstance(pool, dict):
+            base = str(pool.get("base", ""))
+            if base and ":" not in base:
+                print(f"daemon.json: default-address-pools IPv4 non ammesso: {base}", file=sys.stderr)
+                sys.exit(1)
+print("daemon.json.example: JSON valido, ipv6/ip6tables attivi, fixed-cidr-v6 IPv6")
+PY
+    then
+      pass "$DAEMON_JSON"
+    else
+      fail "$DAEMON_JSON"
+    fi
+  else
+    skip "python3 non installato: verifica JSON daemon.json non eseguita"
+  fi
+else
+  fail "$DAEMON_JSON assente"
+fi
+
+echo "== 9. Prompt bloat in .ai/ =="
 ai_files=( AGENTS.md )
 for f in .ai/*.md .ai/prompts/*.md; do
   [ -f "$f" ] && ai_files+=("$f")
@@ -238,6 +308,19 @@ if [ "$total_bytes" -gt "$AI_MAX_BYTES" ]; then fail "prompt bloat: byte $total_
 if [ "$total_lines" -gt "$AI_MAX_LINES" ]; then fail "prompt bloat: righe $total_lines > $AI_MAX_LINES"; fi
 if [ "$est_tokens" -gt "$AI_MAX_TOKENS" ]; then fail "prompt bloat: token stimati $est_tokens > $AI_MAX_TOKENS"; fi
 [ "$FAIL" -eq 0 ] && pass "limiti prompt bloat rispettati" || true
+
+echo "== 10. Line endings LF =="
+if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  crlf_files="$(git ls-files --eol 2>/dev/null | awk '$2 == "w/crlf" {print $NF}' || true)"
+  if [ -n "$crlf_files" ]; then
+    fail "file con CRLF nel working tree (vedi .gitattributes e git add --renormalize):"
+    printf '%s\n' "$crlf_files" >&2
+  else
+    pass "nessun file tracciato con CRLF"
+  fi
+else
+  skip "git non disponibile per git ls-files --eol"
+fi
 
 echo
 if [ "$FAIL" -gt 0 ]; then

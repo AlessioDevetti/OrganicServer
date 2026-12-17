@@ -1,6 +1,6 @@
-# Rete IPv6-only, firewall e dipendenze IPv4-only
+# Rete IPv6-only, firewall e dipendenze IPv4-only (target Debian)
 
-> Documento operativo per l'operatore umano (Tier 3). I template in `config/nftables/` e `config/docker/` **non sono auto-applicati** dall'agente né dalla pipeline. Segnaposto RFC: `2001:db8::/32`, `203.0.113.0/24`, `example.com`.
+> Documento operativo per l'operatore umano (Tier 3). Target fisso **Debian** (`nftables`, Docker con `iptables-nft`/`ip6tables-nft`, `systemd`). I template in `config/nftables/` e `config/docker/` **non sono auto-applicati** dall'agente né dalla pipeline. Segnaposto RFC: `2001:db8::/32`, `203.0.113.0/24`, `192.0.2.0/24`, `example.com`.
 
 ## 1. Modello di default
 
@@ -10,22 +10,34 @@
 - Reverse proxy: unico componente che pubblica porte, con binding IPv6 esplicito `[::]:80:80/tcp`, `[::]:443:443/tcp`, solo per porte autorizzate.
 - Backend/database: solo `internal`, nessun `ports:`, raggiungibili via `expose:` e indirizzo IPv6 statico `ipv6_address`.
 
-## 2. Firewall host IPv6-only (nftables + DOCKER-USER)
+## 2. Firewall host IPv6-only (nftables + DOCKER-USER su Debian)
 
 Template non auto-applicato: `config/nftables/organic-docker.nft.example`.
 
-Punti chiave:
+### Compatibilità Debian: nftables nativo vs iptables-nft / DOCKER-USER
 
-- Tabella `inet organic_docker`, policy `drop` su `input` e `forward`; consentire loopback, `established,related`, ICMPv6 essenziale (Neighbor Solicitation/Advertisement 135/136, Router Advertisement 134, Packet Too Big 2, unreachable/time-exceeded/parameter-problem) e echo-request rate-limited. **Mai** droppare tutto ICMPv6.
+- Su Debian Docker usa di norma **iptables-nft / ip6tables-nft** (backend nft). Verificare con `iptables-nft -V`, `ip6tables-nft -V`, `update-alternatives --display iptables`, `nft list tables`.
+- Docker crea e gestisce le tabelle **`ip filter`** e **`ip6 filter`** con le catene `DOCKER-USER`, `DOCKER`, `DOCKER-ISOLATION-STAGE-*` (oltre a `ip nat`/`ip6 nat`). Non mischiare `iptables-legacy`.
+- **Dove vanno le regole di filtro dei container:** nelle catene **`DOCKER-USER` di entrambe le tabelle `ip filter` e `ip6 filter`**, che vengono attraversate prima delle regole di pubblicazione di Docker. Il default-drop deve essere **simmetrico IPv4 e IPv6**: `established,related accept`, ICMPv6 essenziale, egress dal bridge `br-edge`, sole eccezioni di ingresso esplicite (reverse proxy IPv6 su porte definite; IPv4 solo con eccezione `dual-stack` `ingress-and-egress` approvata), poi `drop`.
+- La tabella nftables nativa **`inet organic_docker`** è la baseline host (`input`/`forward` policy `drop`, ICMPv6 essenziale, reverse proxy IPv6 esplicito, drop verso subnet backend placeholder): non sostituisce `DOCKER-USER`. Docker's `DOCKER-USER` ha un `RETURN` finale: per questo il template esegue `flush chain ip filter DOCKER-USER` e `flush chain ip6 filter DOCKER-USER` prima di riscrivere le regole (applicare **solo dopo** `systemctl is-active docker`). Se si accodano regole senza flush finiscono dopo il `RETURN` e non filtrano nulla.
+- Verifica dopo l'applicazione e dopo ogni riavvio/aggiornamento Docker: `nft list ruleset`, `iptables-nft -S DOCKER-USER`, `ip6tables-nft -S DOCKER-USER`.
+- Validare sempre in finestra di manutenzione con `nft -c -f` prima di `nft -f` e avere accesso out-of-band (console) contro il lockout. Ogni modifica firewall è Tier 3.
+
+Punti chiave del template:
+
+- Tabella `inet organic_docker`, policy `drop` su `input` e `forward` per **entrambe** le famiglie; consentire loopback, `established,related`, ICMPv6 essenziale (Neighbor Solicitation/Advertisement 135/136, Router Advertisement 134, Packet Too Big 2, unreachable/time-exceeded/parameter-problem) e echo-request rate-limited. **Mai** droppare tutto ICMPv6.
 - `input`: solo management (SSH IPv6, prefissi espliciti) e porte del reverse proxy IPv6 autorizzate.
-- `forward`: nessun forwarding verso la rete `internal` (`br-internal`); consentire solo destinazioni IPv6 `(indirizzo, porta)` esplicitamente approvate su un servizio `edge`.
-- `DOCKER-USER` (tabella `ip filter`): precede le regole Docker e applica **default drop** del forwarding IPv4 verso i container, così Docker non espone accidentalmente porte su IPv4. Le eccezioni dual-stack approvate richiedono una regola esplicita e documentata **prima** del drop.
-- Compatibilità: Docker crea le proprie chain; validare in finestra di manutenzione con `nft -c -f` prima di `nft -f` e avere accesso out-of-band (console) contro il lockout. Ogni modifica firewall è Tier 3.
+- `forward`: egress IPv6 da `br-edge`; nessun forwarding verso la rete `internal` (`br-internal`); ingresso esterno solo verso il reverse proxy su porte IPv6 esplicite; drop esplicito simmetrico IPv6/IPv4 verso i backend placeholder.
+- `DOCKER-USER` in `ip filter` **e** `ip6 filter`: default drop simmetrico del forwarding verso i container; le eccezioni dual-stack approvate richiedono una regola esplicita e documentata prima del drop (solo `ingress-and-egress` per IPv4 in ingresso).
+- `config/docker/daemon.json.example` è validato staticamente da `scripts/validate-static.sh` (JSON valido, `ipv6: true`, `ip6tables: true`, `fixed-cidr-v6` IPv6, nessun pool IPv4); l'applicazione a `/etc/docker/daemon.json` resta Tier 3 dopo verifica Docker Engine ≥ 27 su Debian e backup del file esistente.
 
 Esempio sintetico di verifica dopo l'applicazione:
 
 ```bash
+systemctl is-active docker
 nft list ruleset
+iptables-nft -S DOCKER-USER
+ip6tables-nft -S DOCKER-USER
 ss -6 -tulpn
 ss -4 -tulpn                              # atteso: nessun listener applicativo IPv4
 docker network inspect edge internal --format '{{.Name}} EnableIPv6={{.EnableIPv6}} EnableIPv4={{.EnableIPv4}} Internal={{.Internal}}'
@@ -51,6 +63,10 @@ curl -4 --max-time 3 https://<fqdn-oauth-esempio>   # atteso: fallimento in ipv6
 3. **`ingress-and-egress`** solo con necessità provata (client IPv4-only che devono raggiungere il servizio): richiede regole firewall IPv4 esplicite, binding IPv4 documentati e scadenza ravvicinata. Da evitare come default.
 4. Policy scadute: `scripts/check-network-policy.sh --check-expiry --base origin/main` fallisce oltre `review_after`; il job schedulato di manutenzione segnala anche le scadenze entro 30 giorni.
 
-## 4. Note sui limiti del controllo statico
+## 4. Controllo statico e parser
 
-`scripts/check-network-policy.sh` analizza i Compose con un parser AWK line-based (nessuna dipendenza esterna): rimuove i commenti YAML, ignora i file di documentazione, riconosce `0.0.0.0`, binding IPv4, subnet/gateway IPv4, `ipv4_address`, `enable_ipv4: true`, masquerade IPv4, `network_mode: host` e pubblicazioni `ports:` senza `[::]`. Non risolve anchor/alias o flow mapping complessi: una revisione umana resta necessaria in casi avanzati. La policy è sempre letta da `origin/main`, mai dalla PR/MR.
+`scripts/check-network-policy.sh` usa un parser **strutturato** quando disponibile: YAML → JSON con `python3` + PyYAML (`python3-yaml`) oppure `yq` (mikefarah v4), analisi con `scripts/lib/network_policy_analyzer.pl` (`JSON::PP`). Copre flow syntax (es. `ports: ["0.0.0.0:8080:8080"]`), apici, anchor/alias e stringhe multilinea. In CI il parser è obbligatorio (`NETWORK_POLICY_PARSER=structured`); il fallback **AWK line-based** resta solo per ambienti senza parser strutturato, stampa un `WARN` esplicito su stderr e ha limiti noti (flow mapping complessi, anchor/alias, multilinea).
+
+Oltre a IPv4 (`0.0.0.0`, binding IPv4, subnet RFC 1918, `ipv4_address`, `enable_ipv4: true`, masquerade IPv4, `ports:` senza `[::]`), il check blocca sempre (non copribile da eccezione di rete nel Compose PR): `network_mode/pid/ipc/uts: host`, `privileged: true`, `cap_add` larghi (`ALL`, `SYS_ADMIN`, `NET_ADMIN`, `SYS_PTRACE`, `SYS_MODULE`), bind-mount di path critici (`/`, `/etc`, `/proc`, `/sys`, `/boot`, `docker.sock`). Eventuali eccezioni future richiedono approvazione umana esplicita su file protetto.
+
+La policy è sempre letta da `origin/main`, mai dalla PR/MR. Se `network-policy.yml` manca su `origin/main` il check fallisce **strict fail-hard** (exit `2`); il flag `--allow-missing-base-policy` / repository variable `ALLOW_MISSING_BASE_POLICY=true` è ammesso solo per il bootstrap della prima PR e va rimosso dopo il merge.
