@@ -40,11 +40,12 @@ for sub in snapshots reports drafts; do
   # 2) per numero massimo (mantiene i più recenti)
   count="$(find "$dir" -maxdepth 1 -type f -print 2>/dev/null | wc -l | tr -d ' ')"
   if [ "$count" -gt "$MAX_FILES" ]; then
-    while IFS= read -r f; do
+    while IFS= read -r -d '' f; do
       [ -n "$f" ] || continue
       rm -f -- "$f"
       removed=$((removed + 1))
-    done < <(ls -1t -- "$dir" 2>/dev/null | tail -n +"$((MAX_FILES + 1))" | sed "s#^#$dir/#")
+    done < <(find "$dir" -maxdepth 1 -mindepth 1 -printf '%T@\t%p\0' 2>/dev/null \
+      | sort -z -rn | tail -z -n +"$((MAX_FILES + 1))" | cut -z -f2-)
   fi
 done
 printf 'prune-runtime: rimossi %d file da %s (retention %d giorni, max %d file/dir)\n' \

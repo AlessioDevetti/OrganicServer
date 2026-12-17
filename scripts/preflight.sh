@@ -45,8 +45,16 @@ done
 
 sec "Socket in ascolto (informativo, sola lettura)"
 if command -v ss >/dev/null 2>&1; then
-  ss -6 -tulpn >/dev/null 2>&1 && ok "ss IPv6 disponibile" || warn "ss -6 non eseguibile"
-  ss -4 -tulpn >/dev/null 2>&1 && ok "ss IPv4 disponibile" || warn "ss -4 non eseguibile"
+  if ss -6 -tulpn >/dev/null 2>&1; then
+    ok "ss IPv6 disponibile"
+  else
+    warn "ss -6 non eseguibile"
+  fi
+  if ss -4 -tulpn >/dev/null 2>&1; then
+    ok "ss IPv4 disponibile"
+  else
+    warn "ss -4 non eseguibile"
+  fi
 else
   warn "ss assente"
 fi

@@ -74,6 +74,8 @@ log "lock acquisito: $LOCK_FILE"
 # --- Gestione SIGTERM ------------------------------------------------
 TERM_RECEIVED=0
 child_pid=""
+# Invocata indirettamente via trap.
+# shellcheck disable=SC2329
 on_term() {
   TERM_RECEIVED=1
   log "SIGTERM/SIGINT ricevuto: inoltro al processo agente"

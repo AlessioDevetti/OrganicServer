@@ -125,7 +125,9 @@ check_disk() {
   fi
 }
 check_disk /
-[ -d /var/lib/docker ] && check_disk /var/lib/docker || true
+if [ -d /var/lib/docker ]; then
+  check_disk /var/lib/docker
+fi
 log "spazio disco OK"
 
 check_apt_locks() {
