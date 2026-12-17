@@ -1,6 +1,6 @@
 # Rete IPv6-only routed, firewall e dipendenze IPv4-only (target Debian)
 
-> Documento operativo per l'operatore umano (Tier 3). Target fisso **Debian** (`nftables`, Docker con `iptables-nft`/`ip6tables-nft`, `systemd`). I template in `config/nftables/` e `config/docker/` **non sono auto-applicati** dall'agente né dalla pipeline. Segnaposto RFC: `2001:db8::/32`, `203.0.113.0/24`, `192.0.2.0/24`, `example.com`.
+> Documento operativo per l'operatore umano (Tier 3). Target fisso **Debian** (`systemd`, Docker con `iptables-nft`/`ip6tables-nft`). **Nessun firewall/ACL host-side:** l'host Debian fa solo forwarding IPv6; tutto il filtraggio ingress/egress è delegato al firewall del router upstream (es. OPNsense). I file in `config/` non sono auto-applicati; `config/nftables/organic-docker.nft.example` è volutamente vuoto/non applicabile. Segnaposto RFC: `2001:db8::/32`, `203.0.113.0/24`, `192.0.2.0/24`, `example.com`.
 
 ## 1. Architettura: `edge` IPv6-only **routed**, nessun NAT, nessun reverse proxy obbligatorio
 
@@ -46,25 +46,21 @@ L'ACL/filtraggio centralizzato vive sul router: l'host Docker si limita a consen
    ```
    (indirizzi placeholder RFC 3849/4193; sostituire con quelli reali in `.ai/CONTEXT.md`).
 
-## 4. Firewall host Debian (nftables / DOCKER-USER)
+## 4. Nessun firewall host: filtraggio delegato SOLO al router upstream
 
-Template non auto-applicato: `config/nftables/organic-docker.nft.example`.
+> [!WARNING]
+> **L'host Debian non applica alcun firewall/ACL custom** (niente nftables `organic_docker`, niente regole `DOCKER-USER`, niente default-drop host). `config/nftables/organic-docker.nft.example` è volutamente vuoto/non applicabile. **Tutto il filtraggio in ingresso e in uscita per `edge` deve essere configurato sul router upstream (es. OPNsense)**: se non configuri il firewall del router, i servizi su `edge` sono raggiungibili direttamente via IPv6 e l'egress non è limitato.
 
-### Compatibilità Debian: nftables nativo vs iptables-nft / DOCKER-USER
+- L'host Debian abilita solo il forwarding persistente (`net.ipv6.conf.all.forwarding=1`) e lascia instradare il traffico IPv6 da/verso la subnet `edge` senza filtri host-side, senza NAT66/masquerade.
+- Docker usa internamente `iptables-nft`/`ip6tables-nft` per le proprie regole di isolamento (inclusa la rete `internal` con `internal: true`, che resta non instradabile/isolata). **Non aggiungere** regole custom in `DOCKER-USER` o template nftables host: potrebbero bloccare traffico routed legittimamente autorizzato dal router.
+- Il router upstream (OPNsense) applica:
+  - rotta statica per la subnet `edge` → IPv6 dell'host Docker;
+  - regole firewall di **ingresso e uscita** gestite interamente sul router (qualsiasi flusso consentito dal router passa senza blocchi host; default block/allow deciso dall'operatore);
+  - WireGuard `AllowedIPs` includendo la subnet `edge`;
+  - nessun NAT66.
+- `internal` resta isolata da Docker (`internal: true`): nessuna rotta/regola sul router verso `internal`.
 
-- Su Debian Docker usa **iptables-nft / ip6tables-nft** (backend nft). Verificare con `iptables-nft -V`, `ip6tables-nft -V`, `update-alternatives --display iptables`, `nft list tables`; non mischiare `iptables-legacy`.
-- Docker crea e gestisce le tabelle **`ip filter`** e **`ip6 filter`** con catene `DOCKER-USER`, `DOCKER`, `DOCKER-ISOLATION-STAGE-*` (e `ip nat`/`ip6 nat`). Le regole di filtro/forward dei container vanno nelle catene **`DOCKER-USER` di entrambe le tabelle**.
-- **Ordine di caricamento:** applicare **solo dopo** `systemctl is-active docker` (le catene `DOCKER-USER` devono esistere): il template esegue `flush chain ip filter DOCKER-USER` e `flush chain ip6 filter DOCKER-USER`; se le catene non esistono il `flush` fallisce. Al boot usare una unit oneshot `After=docker.service`/`Requires=docker.service`. Senza flush le regole finiscono dopo il `RETURN` di Docker e non filtrano.
-- **Regole routed:** in `ip6 filter DOCKER-USER` e nel `forward` di `table inet organic_docker`:
-  - `established,related` e ICMPv6 essenziale (ND/RA/PTB/unreachable) sempre consentiti;
-  - **drop esplicito** verso la subnet `internal` (placeholder `2001:db8:30::/64`) prima di qualsiasi accept per edge;
-  - `iifname "br-edge" accept` per l'egress IPv6 nativo dei container edge;
-  - `ip6 daddr <EDGE_SUBNET_V6> accept` (placeholder `2001:db8:20::/64` nel template) per il traffico routed in ingresso dal router upstream verso i servizi edge: l'ACL (sorgenti WireGuard/LAN, porte) è delegata a OPNsense, quindi l'host **non** blocca le connessioni già autorizzate dal router e non richiede un reverse proxy;
-  - IPv4 in ingresso solo per eccezione `dual-stack` `ingress-and-egress` approvata (default drop IPv4 in `ip filter DOCKER-USER`).
-- La tabella nativa **`inet organic_docker`** è la baseline host (`input`/`forward` policy `drop`, ICMPv6 essenziale, drop esplicito internal prima degli accept edge, accept della subnet edge routed). `input` ospita solo management (SSH IPv6) perché i servizi routed non pubblicano porte sull'host.
-- Validare in finestra di manutenzione con `nft -c -f` prima di `nft -f`, avere accesso out-of-band contro il lockout. Ogni modifica firewall/rete è Tier 3.
-
-### Verifica live dopo l'avvio di Docker e l'applicazione delle regole
+### Verifica live
 
 ```bash
 systemctl is-active docker
@@ -79,12 +75,9 @@ docker network inspect edge --format '{{.Name}} EnableIPv4={{.EnableIPv4}} Enabl
 docker network inspect internal --format '{{.Name}} EnableIPv4={{.EnableIPv4}} EnableIPv6={{.EnableIPv6}} Internal={{.Internal}} ipam={{json .IPAM.Config}}'
 docker network inspect bridge --format '{{.Name}} EnableIPv4={{.EnableIPv4}} ipam={{json .IPAM.Config}}'
 ip -4 addr show 2>/dev/null || true                  # verificare assenza IPv4 su br-edge/br-internal e stato docker0
+# Read-only: controllare di NON avere regole custom host che filtrino edge
 nft list ruleset
-iptables-nft -S DOCKER-USER
-ip6tables-nft -S DOCKER-USER
-ss -6 -tulpn
-ss -4 -tulpn                                         # atteso: nessun listener applicativo IPv4
-# Dal client autorizzato dal router (LAN/WireGuard), senza reverse proxy:
+# Test routing diretto dal client autorizzato/gestito dal router (senza reverse proxy):
 curl -6 -I "http://[2001:db8:20::20]:8080/"
 # internal non raggiungibile via routing (atteso timeout/rifiuto):
 curl -6 --max-time 3 "http://[2001:db8:30::10]:8080/"

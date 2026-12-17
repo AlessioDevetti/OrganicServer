@@ -6,7 +6,7 @@
 | :--- | :--- |
 | Piattaforma | Debian (systemd, apt/dpkg, nftables/iptables-nft) |
 | Modello | Offline-first: repo locale = source of truth; read-only → branch `ai/*` → review/validazione locale → merge umano `main` → deploy operatore |
-| Policy rete | `network-policy.yml`: `default_stack: ipv6-only`, `edge` routed IPv6-only con ACL su router upstream (OPNsense/WireGuard), `internal` isolata, dual-stack solo eccezione approvata su `main`; host Docker router con `net.ipv6.conf.all.forwarding=1` |
+| Policy rete | `network-policy.yml`: `default_stack: ipv6-only`, `edge` routed IPv6-only con `host_firewalling: none` (nessun firewall/ACL/DOCKER-USER host; TUTTO il filtraggio ingress/egress è sul firewall del router upstream OPNsense/WireGuard), `internal` isolata, dual-stack solo eccezione approvata su `main`; host Docker router con `net.ipv6.conf.all.forwarding=1` |
 | Runtime agente | `/var/lib/organic-server/runtime` (locale `runtime/`), non committato |
 | Worktree agente | `/var/lib/organic-server/agent-work` (branch `ai/*`, limiti blast radius) |
 | Deploy | operatore/pipeline su `main` (`scripts/deploy-changed-stacks.sh <before_sha> HEAD`); CI remota opzionale in `examples/ci/` |
@@ -15,7 +15,7 @@
 
 | Rete | Subnet IPv6 | `internal` | IPv4 | Note |
 | :--- | :--- | :--- | :--- | :--- |
-| `edge` | `2001:db8:20::/64` | `false` | `enable_ipv4: false` | routed (`gateway_mode_ipv6: routed`), servizi diretti su IPv6 statico, ACL su router upstream (OPNsense/WireGuard), nessun reverse proxy obbligatorio |
+| `edge` | `2001:db8:20::/64` | `false` | `enable_ipv4: false` | routed (`gateway_mode_ipv6: routed`), servizi diretti su IPv6 statico, nessun firewall host (solo router upstream OPNsense/WireGuard), nessun reverse proxy obbligatorio |
 | `internal` | `2001:db8:30::/64` | `true` | `enable_ipv4: false` | isolata: nessuna esposizione/forward |
 
 ## Stack registrati

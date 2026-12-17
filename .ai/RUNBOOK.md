@@ -29,7 +29,7 @@ ip -6 route
 
 Vietati: `docker compose up/restart/pull`, `systemctl`, firewall/router/OPNsense, sysctl, `apt`, accesso a `docker.sock`, push su remote pubblici. IPv4 non coperto da eccezione approvata su `main` → fermarsi e proporre IPv6/NAT64/DNS64 o eccezione `egress-only`.
 
-**Architettura rete:** `edge` è IPv6-only **routed** (`gateway_mode_ipv6: routed`): i servizi esposti sono raggiungibili direttamente al proprio `ipv6_address` statico; **non proporre un reverse proxy obbligatorio né `ports:`**. ACL/firewall sul router upstream (OPNsense: rotta statica edge verso IPv6 host Docker, regola Pass WireGuard/LAN, `AllowedIPs` con subnet edge), host Debian router di transito (`net.ipv6.conf.all.forwarding=1` persistente). `internal` resta isolata (drop esplicito in `DOCKER-USER`/`nftables`).
+**Architettura rete:** `edge` è IPv6-only **routed** (`gateway_mode_ipv6: routed`): i servizi esposti sono raggiungibili direttamente al proprio `ipv6_address` statico; **non proporre un reverse proxy obbligatorio né `ports:`**. **Nessun firewall/ACL o `DOCKER-USER` host-side** (`host_firewalling: none`): TUTTO il filtraggio ingress/egress è delegato al router upstream (OPNsense: rotta statica edge verso IPv6 host Docker, regole Pass/Block gestite dall'operatore, `AllowedIPs` con subnet edge), host Debian solo router di transito (`net.ipv6.conf.all.forwarding=1` persistente). `internal` resta isolata da Docker (`internal: true`); non applicare `config/nftables/organic-docker.nft.example` (vuoto/non applicabile).
 
 ## 3. Onboarding locale (una tantum) e proposte stack
 
@@ -49,5 +49,5 @@ Vietati: `docker compose up/restart/pull`, `systemctl`, firewall/router/OPNsense
 
 ## 5. Diagnostica, audit, segreti
 
-- Read-only: `collect-snapshot.sh --stdout`, `check-drift.sh`, `check-network-policy.sh --check-expiry --base main`; per la rete routed verificare `sysctl net.ipv6.conf.all.forwarding` (atteso `1`), `docker network inspect edge` (`gateway_mode_ipv6=routed`), `ip -6 route`, `nft list ruleset`, `ip6tables-nft -S DOCKER-USER` (forward edge consentito, `internal` in drop), e routing/ACL su OPNsense (`AllowedIPs` WireGuard + rotta statica). Anomalie in report runtime/riepilogo; Tier 3 solo proposto.
+- Read-only: `collect-snapshot.sh --stdout`, `check-drift.sh`, `check-network-policy.sh --check-expiry --base main`; per la rete routed verificare `sysctl net.ipv6.conf.all.forwarding` (atteso `1`), `docker network inspect edge` (`gateway_mode_ipv6=routed`), `ip -6 route`, assenza di regole host custom che filtrino `edge` (`nft list ruleset`), isolamento `internal`, e regole/router OPNsense (Pass/Block, `AllowedIPs` WireGuard, rotta statica). Anomalie in report runtime/riepilogo; Tier 3 solo proposto.
 - Segreti solo in `/etc/organic-server/secrets/` (`0600`/`0700`), `.env` ignorato o SOPS+age/chiave fuori repo. Verificare esistenza/permessi senza stamparli; segreto trovato in Git → rimuovere senza riprodurlo, segnalare, chiedere rotazione.

@@ -23,11 +23,10 @@ sysctl net.ipv6.conf.all.forwarding
 ip -6 route
 docker network inspect edge --format '{{.Name}} opts={{json .Options}} ipam={{json .IPAM.Config}}'
 nft list ruleset
-ip6tables-nft -S DOCKER-USER
 ```
 
 - **Esposizione IPv4 residua:** listener IPv4 e mapping porte dallo snapshot; atteso solo traffico IPv6 salvo eccezione `dual-stack` valida in `network-policy.yml` su `main`. `0.0.0.0`, subnet IPv4, `ipv4_address`, `enable_ipv4: true` sono anomalie senza eccezione.
-- **Architettura edge routed / NAT:** verificare `network-policy.yml` (`edge.gateway_mode_ipv6: routed`, `nat: none`), `stacks/_network/compose.yml` (`gateway_mode_ipv6: routed`, `enable_ip_masquerade: false`), `docker network inspect edge` (options routed, IPAM IPv6, EnableIPv4=false), assenza NAT66/masquerade IPv6, `sysctl net.ipv6.conf.all.forwarding` = `1`, rotta statica/Pass/`AllowedIPs` WireGuard su OPNsense (segnalare se mancanti). Verificare che `internal` resti isolata e che in `nft list ruleset`/`ip6tables-nft -S DOCKER-USER` il forward verso la subnet `edge` sia consentito (ACL delegata al router) e la subnet `internal` sia in drop. Non è richiesto un reverse proxy su `edge`: l'assenza non è un'anomalia.
+- **Architettura edge routed / NAT / firewall:** verificare `network-policy.yml` (`edge.gateway_mode_ipv6: routed`, `nat: none`, `host_firewalling: none`), `stacks/_network/compose.yml` (`gateway_mode_ipv6: routed`, `enable_ip_masquerade: false`), `docker network inspect edge` (options routed, IPAM IPv6, EnableIPv4=false), assenza NAT66/masquerade IPv6, `sysctl net.ipv6.conf.all.forwarding` = `1`, rotta statica e regole firewall/`AllowedIPs` WireGuard su OPNsense (segnalare se mancanti). **L'host Debian non deve avere firewall/ACL/DOCKER-USER custom sul traffico `edge`** (segnalare eventuali regole host che lo blocchino: il filtraggio è solo sul router). Verificare che `internal` resti isolata da Docker (`internal: true`). Non è richiesto un reverse proxy su `edge`: l'assenza non è un'anomalia.
 - **Policy scadute:** `review_after` superato -> segnalare come errore e proporre rinnovo/rimozione all'operatore.
 - **Hardening stack:** `validate-static.sh` verifica immagini pinnate, sintassi Compose, `docker.sock`, `privileged`, `network_mode: host`, healthcheck, prompt bloat `.ai/`, segreti/IP non documentali.
 - **Segreti:** `.env` reali non tracciati, nessuna chiave/token nei file; eventuale segreto trovato non va riprodotto: rimuoverlo dal working tree, segnalare incidente e richiedere rotazione.
@@ -43,5 +42,5 @@ ip6tables-nft -S DOCKER-USER
 ## Divieti specifici
 
 - Applicare fix direttamente in produzione o eseguire deploy/restart.
-- Modificare `nftables`/`DOCKER-USER`, daemon Docker, SSH, interfacce, kernel, permessi, volumi (Tier 3).
+- Modificare firewall/router upstream (OPNsense/WireGuard), regole host custom, daemon Docker, SSH, interfacce, kernel, permessi, volumi (Tier 3).
 - Stampare valori di segreti nei report/log; rimuovere listener di management senza approvazione umana.

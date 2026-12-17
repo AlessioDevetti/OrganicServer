@@ -62,7 +62,9 @@
 - [ ] Verificare hardening: `systemctl show organic-agent.service -p NoNewPrivileges -p ProtectSystem -p ProtectHome -p PrivateTmp -p RestrictSUIDSGID -p CapabilityBoundingSet -p ReadWritePaths -p OnFailure -p TimeoutStopSec -p KillMode`.
 - [ ] Segreti applicativi solo in `/etc/organic-server/secrets/<stack>.env` (`0600`), `.env` ignorato, oppure SOPS+age (chiave age fuori repository)/secret manager approvato.
 
-### A.5 Rete IPv6-only routed (`edge`), host router, OPNsense, `daemon.json` e firewall Debian
+### A.5 Rete IPv6-only routed (`edge`), host router, OPNsense, `daemon.json`, nessun firewall host
+
+> **AVVISO:** l'host Debian **non** applica nftables/DOCKER-USER/ACL custom. Tutto il filtraggio ingress/egress è **solo** sul firewall del router upstream. Non caricare regole `nft -f` host o `DOCKER-USER`: bloccherebbero il traffico routed autorizzato dal router. `config/nftables/organic-docker.nft.example` è volutamente vuoto/non applicabile.
 
 - [ ] Verificare versione Docker Engine con supporto `com.docker.network.bridge.gateway_mode_ipv6=routed` e `enable_ipv4: false` (`docker network create --help`), Compose aggiornato; `docker compose -f stacks/_network/compose.yml config --quiet`. La rete `edge` è **routed IPv6-only**: ogni servizio è raggiungibile direttamente al proprio IPv6 statico, **nessun reverse proxy obbligatorio** e nessun mapping `ports:`; `internal` resta isolata.
 - [ ] **Host Docker come router di transito (Debian):** abilitare il forwarding IPv6 persistente (Tier 3 operatore):
@@ -71,13 +73,13 @@
   sudo sysctl --system
   sysctl net.ipv6.conf.all.forwarding   # atteso 1
   ```
-  Nessun NAT66/masquerade IPv6; l'host deve avere un IPv6 stabile raggiungibile dal router upstream.
-- [ ] **Lato router upstream (es. OPNsense), gateway IPv6 verso l'host Docker:**
+  Nessun NAT66/masquerade IPv6 e **nessun firewall/ACL host-side**; l'host deve avere un IPv6 stabile raggiungibile dal router upstream.
+- [ ] **Lato router upstream (es. OPNsense) — unico firewall, gateway IPv6 verso l'host Docker:**
   - assegnare all'host Debian un IPv6 stabile sull'interfaccia LAN/transit verso il router (`<DOCKER_HOST_IPV6>` placeholder);
   - creare una **rotta statica** per la subnet `edge` (placeholder `2001:db8:20::/64`) con gateway = IPv6 dell'host Docker e interfaccia LAN/transit;
-  - creare una regola **Pass** firewall solo dalle sorgenti autorizzate (es. interfaccia/rete WireGuard o LAN ristretta) verso la subnet `edge`/indirizzi dei servizi sulle porte necessarie; nessuna regola verso `internal`;
-  - su WireGuard includere la subnet `edge` negli `AllowedIPs` del peer client (es. `2001:db8:20::/64`), così il traffico autorizzato entra nel tunnel e raggiunge il router che applica la regola Pass; nessun NAT66.
-- [ ] Applicare il template `config/docker/daemon.json.example` (validato staticamente: JSON valido, `ipv6`/`ip6tables`/`ip-forward` true, `fixed-cidr-v6` IPv6, nessun pool IPv4) solo dopo backup di `/etc/docker/daemon.json` (Tier 3 operatore).
+  - creare le regole firewall di **ingresso e uscita** interamente sul router secondo la propria policy (Pass/Block; l'host non filtra: qualsiasi flusso consentito dal router passa). Nessuna regola/rotta verso `internal`;
+  - su WireGuard includere la subnet `edge` negli `AllowedIPs` del peer client (es. `2001:db8:20::/64`), così il traffico autorizzato entra nel tunnel e raggiunge il router; nessun NAT66.
+- [ ] Applicare il template `config/docker/daemon.json.example` (validato staticamente: JSON valido, `ipv6`/`ip6tables`/`ip-forward` true, `fixed-cidr-v6` IPv6, nessun pool IPv4) solo dopo backup di `/etc/docker/daemon.json` (Tier 3 operatore). `ip6tables: true` resta per le regole interne di Docker/isolamento `internal`; non aggiungere catene `DOCKER-USER` custom.
 - [ ] **Non assumere che togliere il pool IPv4 da `daemon.json` disattivi IPv4:** su Debian Docker Engine può ricadere su un pool IPv4 di default (es. `172.17.0.0/16` per `docker0`). Dopo `systemctl restart docker` verificare live:
   ```bash
   docker info 2>&1 | grep -i -E 'server version|ipv6'
@@ -87,10 +89,8 @@
   ip -4 addr show 2>/dev/null || true
   ```
   Attesi: `edge` routed (`gateway_mode_ipv6=routed` nelle options), `EnableIPv4=false`, `IPAM.Config` senza subnet IPv4, `internal` con `Internal=true`, nessun IPv4 su `br-edge`/`br-internal`; se compare IPv4, fermarsi e trattare come Tier 3 (isolare/disabilitare `docker0`).
-- [ ] Verificare backend firewall Docker su Debian: `iptables-nft -V`, `ip6tables-nft -V`, `update-alternatives --display iptables`, `nft list tables` (attese tabelle `ip filter`/`ip6 filter` con catene `DOCKER-USER`; non usare `iptables-legacy`).
-- [ ] Revisionare `config/nftables/organic-docker.nft.example` e `docs/network-ipv6-only.md`; adattare i placeholder con subnet/indirizzi IPv6 reali. Il template consente il forward routed da/verso la subnet `edge` (ACL delegata a OPNsense), mantiene drop esplicito verso `internal` e default-drop IPv4.
-- [ ] Applicare in finestra di manutenzione (Tier 3), **dopo** `systemctl is-active docker`: `nft -c -f config/nftables/organic-docker.nft.example` poi `nft -f ...`; avere accesso out-of-band contro il lockout.
-- [ ] Verificare da host, router e client autorizzato (LAN/WireGuard): `sysctl net.ipv6.conf.all.forwarding`, `ip -6 route`, `docker network inspect edge/internal`, `nft list ruleset`, `iptables-nft -S DOCKER-USER`, `ip6tables-nft -S DOCKER-USER`, raggiungibilità diretta `curl -6 -I "http://[2001:db8:20::20]:8080/"` (placeholder) **senza reverse proxy**, `internal` non raggiungibile via routing (`curl -6 --max-time 3 "http://[2001:db8:30::10]:8080/"` atteso rifiuto/timeout), IPv4 non risponde per servizi `ipv6-only` (`ss -6 -tulpn`, `ss -4 -tulpn`).
+- [ ] **Nessun firewall host da applicare:** non eseguire `nft -f` con `config/nftables/organic-docker.nft.example` (file solo documentale/vuoto) né aggiungere regole `DOCKER-USER` host. Verificare solo che non siano rimaste regole custom host che filtrino `edge`: `nft list ruleset` (read-only), `iptables-nft -V`, `ip6tables-nft -V`, `update-alternatives --display iptables` (Docker usa `iptables-nft`/`ip6tables-nft`; non usare `iptables-legacy`).
+- [ ] Verificare da host, router e client autorizzato (LAN/WireGuard): `sysctl net.ipv6.conf.all.forwarding`, `ip -6 route`, `docker network inspect edge/internal`, `nft list ruleset` (nessun filtro custom host), raggiungibilità diretta `curl -6 -I "http://[2001:db8:20::20]:8080/"` (placeholder) **senza reverse proxy**, `internal` non raggiungibile via routing (`curl -6 --max-time 3 "http://[2001:db8:30::10]:8080/"` atteso rifiuto/timeout), IPv4 non risponde per servizi `ipv6-only` (`ss -6 -tulpn`, `ss -4 -tulpn`).
 
 ### A.6 Heartbeat, drift locale e test di ripristino
 
