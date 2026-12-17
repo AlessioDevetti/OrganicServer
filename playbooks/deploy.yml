@@ -252,11 +252,12 @@
             name: docker_stack
             tasks_from: absent_stack.yml
           vars:
-            absent_item: "{{ item.item }}"
+            absent_item: "{{ rollback_stack.item }}"
             docker_stack_absent_effective: "{{ deploy_removed_stacks }}"
           loop: "{{ deploy_rollback_exists.results | selectattr('rc', 'ne', 0) | list }}"
           loop_control:
-            label: "{{ item.item }}"
+            loop_var: rollback_stack
+            label: "{{ rollback_stack.item }}"
           when: not ansible_check_mode
 
         - name: Pulisci directory temporanea rollback
