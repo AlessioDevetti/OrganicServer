@@ -1,0 +1,494 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# ======================================================================
+# OrganicServer — check-network-policy.sh
+#
+# Applica network-policy.yml (letto SEMPRE dal branch protetto di base,
+# default origin/main, MAI dal branch della PR/MR).
+#
+# Regola: default ipv6-only senza NAT. Configurazioni IPv4 nei Compose
+# (0.0.0.0, binding IPv4, subnet RFC 1918, ipv4_address,
+# enable_ipv4: true, masquerade IPv4, porte pubblicate senza [::]) sono
+# ammesse SOLO se il servizio ha una eccezione dual-stack valida,
+# approvata e non scaduta nella policy del branch di base.
+#
+# Uso:
+#   scripts/check-network-policy.sh [--base <ref>] [--head <ref>]
+#                                   [--check-expiry] [file...]
+#
+# Exit code: 0 = conforme, 1 = violazione/scadenza, 2 = errore.
+#
+# Parser: AWK deterministico, line-based, senza dipendenze esterne
+# (yq/python3/PyYAML non richiesti). Limiti noti:
+#   - rimuove i commenti YAML fuori dalle quote, ignora i file .md;
+#   - non risolve anchor/alias YAML, merge key o flow mapping complessi;
+#   - le violazioni top-level networks richiedono una eccezione con
+#     service uguale al nome stack (name:) oppure "*";
+#   - una lista ports: inline o short syntax viene valutata come
+#     pubblicazione su entrambe le famiglie se manca [::].
+# ======================================================================
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$REPO_ROOT"
+
+BASE="${BASE_REF:-}"
+HEAD_REF="${HEAD_REF:-HEAD}"
+CHECK_EXPIRY=0
+FILES=()
+
+usage() {
+  sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --base) [ "$#" -ge 2 ] || { echo "check-network-policy: --base richiede un valore" >&2; exit 2; }; BASE="$2"; shift 2 ;;
+    --head) [ "$#" -ge 2 ] || { echo "check-network-policy: --head richiede un valore" >&2; exit 2; }; HEAD_REF="$2"; shift 2 ;;
+    --check-expiry) CHECK_EXPIRY=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    --) shift; while [ "$#" -gt 0 ]; do FILES+=("$1"); shift; done ;;
+    -*) echo "check-network-policy: opzione sconosciuta: $1" >&2; exit 2 ;;
+    *) FILES+=("$1"); shift ;;
+  esac
+done
+
+if [ -z "$BASE" ]; then
+  if git rev-parse --verify --quiet origin/main >/dev/null; then
+    BASE="origin/main"
+  else
+    BASE="main"
+  fi
+fi
+if ! git rev-parse --verify --quiet "${BASE}^{commit}" >/dev/null; then
+  echo "check-network-policy: ref base non trovata: $BASE" >&2
+  exit 2
+fi
+
+POLICY_REL="network-policy.yml"
+if ! git cat-file -e "${BASE}:${POLICY_REL}" 2>/dev/null; then
+  if git cat-file -e "${BASE}:policy/network-policy.yml" 2>/dev/null; then
+    POLICY_REL="policy/network-policy.yml"
+  else
+    echo "check-network-policy: network-policy.yml assente su $BASE" >&2
+    exit 2
+  fi
+fi
+
+TMP_DIR="$(mktemp -d 2>/dev/null || mktemp -d -t organic-policy)"
+cleanup() { rm -rf "$TMP_DIR"; }
+trap cleanup EXIT INT TERM
+
+POLICY_FILE="$TMP_DIR/network-policy.yml"
+git show "${BASE}:${POLICY_REL}" > "$POLICY_FILE"
+
+TODAY="$(date -u +%Y-%m-%d)"
+
+# ---------------------------------------------------------------------
+# Estrazione eccezioni dalla policy (YAML semplice, commenti rimossi).
+# Output: DEFAULT<TAB>valore oppure EXC<TAB>service<TAB>stack<TAB>scope<TAB>approved_by<TAB>reason<TAB>review_after
+# ---------------------------------------------------------------------
+awk '
+function strip_comment(line,   out, i, c, q, prev) {
+  out = ""; q = "";
+  for (i = 1; i <= length(line); i++) {
+    c = substr(line, i, 1);
+    if (q != "") {
+      if (c == q) q = "";
+      out = out c;
+    } else if (c == "\"" || c == "\047") {
+      q = c; out = out c;
+    } else if (c == "#") {
+      prev = (i > 1) ? substr(line, i - 1, 1) : " ";
+      if (prev ~ /[ \t]/) break;
+      out = out c;
+    } else {
+      out = out c;
+    }
+  }
+  return out;
+}
+function trim(s) { gsub(/^[ \t]+|[ \t]+$/, "", s); return s; }
+function unquote(s) {
+  s = trim(s);
+  if (length(s) >= 2 && ((substr(s,1,1) == "\"" && substr(s,length(s),1) == "\"") || (substr(s,1,1) == "\047" && substr(s,length(s),1) == "\047"))) {
+    s = substr(s, 2, length(s) - 2);
+  }
+  return s;
+}
+function reset_exc() {
+  service = ""; stack = ""; scope = ""; approved_by = ""; reason = ""; review_after = "";
+}
+function emit_exc() {
+  printf "EXC\t%s\t%s\t%s\t%s\t%s\t%s\n", service, stack, scope, approved_by, reason, review_after;
+}
+function parse_kv(s,   p, k, v) {
+  p = index(s, ":");
+  if (p == 0) return;
+  k = trim(substr(s, 1, p - 1));
+  v = unquote(substr(s, p + 1));
+  if (k == "service") service = v;
+  else if (k == "stack") stack = v;
+  else if (k == "scope") scope = v;
+  else if (k == "approved_by") approved_by = v;
+  else if (k == "reason") reason = v;
+  else if (k == "review_after") review_after = v;
+}
+BEGIN { in_exc = 0; n = 0; }
+{
+  line = $0; sub(/\r$/, "", line); line = strip_comment(line);
+  if (line ~ /^[ \t]*$/) next;
+  if (line ~ /^[^ \t]/) {
+    if (line ~ /^exceptions:/) { in_exc = 1; next; }
+    if (line ~ /^default_stack:/) {
+      v = line; sub(/^default_stack:[ \t]*/, "", v); printf "DEFAULT\t%s\n", unquote(v);
+      in_exc = 0; next;
+    }
+    in_exc = 0; next;
+  }
+  if (!in_exc) next;
+  if (line ~ /^[ \t]*-[ \t]*/) {
+    if (n > 0) emit_exc();
+    n++; reset_exc();
+    sub(/^[ \t]*-[ \t]*/, "", line);
+    if (line != "") parse_kv(line);
+  } else if (n > 0 && line ~ /^[ \t]+[A-Za-z_][A-Za-z0-9_]*:/) {
+    parse_kv(trim(line));
+  }
+}
+END { if (n > 0) emit_exc(); }
+' "$POLICY_FILE" > "$TMP_DIR/policy-raw.tsv"
+
+DEFAULT_STACK=""
+: > "$TMP_DIR/policy.tsv"
+WARNINGS=0
+while IFS=$'\t' read -r kind a b c d e f; do
+  if [ "$kind" = "DEFAULT" ]; then
+    DEFAULT_STACK="$a"
+    continue
+  fi
+  [ "$kind" = "EXC" ] || continue
+  service="$a"; stack="$b"; scope="$c"; approved_by="$d"; reason="$e"; review_after="$f"
+
+  if [ -z "$service" ] || [ "$stack" != "dual-stack" ] \
+     || { [ "$scope" != "egress-only" ] && [ "$scope" != "ingress-and-egress" ]; } \
+     || [ -z "$approved_by" ] || [ -z "$review_after" ]; then
+    echo "NETWORK-POLICY-WARNING: eccezione malformata ignorata (service='$service' stack='$stack' scope='$scope')" >&2
+    WARNINGS=$((WARNINGS + 1))
+    continue
+  fi
+  if printf '%s' "$approved_by" | grep -Eq '[<>]'; then
+    echo "NETWORK-POLICY-WARNING: eccezione per '$service' ignorata: approved_by placeholder/non valido" >&2
+    WARNINGS=$((WARNINGS + 1))
+    continue
+  fi
+  if ! printf '%s' "$review_after" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'; then
+    echo "NETWORK-POLICY-WARNING: eccezione per '$service' ignorata: review_after non è YYYY-MM-DD" >&2
+    WARNINGS=$((WARNINGS + 1))
+    continue
+  fi
+  status="VALID"
+  if [[ "$review_after" < "$TODAY" ]]; then
+    status="EXPIRED"
+  fi
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    "$service" "$stack" "$scope" "$approved_by" "$reason" "$review_after" "$status" >> "$TMP_DIR/policy.tsv"
+done < "$TMP_DIR/policy-raw.tsv"
+
+if [ "$DEFAULT_STACK" != "ipv6-only" ]; then
+  echo "NETWORK-POLICY-FAIL: default_stack deve essere 'ipv6-only' su $BASE (trovato: '${DEFAULT_STACK:-vuoto}')" >&2
+  exit 2
+fi
+
+if [ "$CHECK_EXPIRY" -eq 1 ]; then
+  FAIL=0
+  if [ ! -s "$TMP_DIR/policy.tsv" ]; then
+    echo "check-network-policy: nessuna eccezione dual-stack in $POLICY_REL su $BASE"
+  fi
+  while IFS=$'\t' read -r service stack scope approved_by reason review_after status; do
+    [ -n "$service" ] || continue
+    if [ "$status" = "EXPIRED" ]; then
+      echo "NETWORK-POLICY-EXPIRED: service='$service' scope='$scope' review_after=$review_after (scaduta, richiede rinnovo umano)" >&2
+      FAIL=1
+    else
+      printf 'check-network-policy: exception attiva service=%s scope=%s review_after=%s approved_by=%s\n' \
+        "$service" "$scope" "$review_after" "$approved_by"
+      # Warning se scade entro 30 giorni (se GNU date disponibile).
+      if exp_epoch="$(date -u -d "$review_after" +%s 2>/dev/null)" && today_epoch="$(date -u -d "$TODAY" +%s 2>/dev/null)"; then
+        days_left=$(( (exp_epoch - today_epoch) / 86400 ))
+        if [ "$days_left" -le 30 ]; then
+          echo "NETWORK-POLICY-WARNING: eccezione per '$service' scade tra $days_left giorni ($review_after)" >&2
+        fi
+      fi
+    fi
+  done < "$TMP_DIR/policy.tsv"
+  if [ "$FAIL" -ne 0 ]; then exit 1; fi
+  echo "check-network-policy: scadenze OK (base $BASE, oggi $TODAY)"
+  exit 0
+fi
+
+# ---------------------------------------------------------------------
+# Selezione file Compose da analizzare.
+# ---------------------------------------------------------------------
+if [ "${#FILES[@]}" -eq 0 ]; then
+  if git rev-parse --verify --quiet "${HEAD_REF}^{commit}" >/dev/null; then
+    MERGE_BASE="$(git merge-base "$BASE" "$HEAD_REF" 2>/dev/null || echo "$BASE")"
+    while IFS= read -r p; do
+      [ -n "$p" ] || continue
+      case "$p" in
+        *.yml|*.yaml)
+          if printf '%s' "$p" | grep -Eq '(^|/)(docker-)?compose[^/]*\.ya?ml$|^stacks/.*\.ya?ml$'; then
+            if [ -f "$p" ]; then FILES+=("$p"); fi
+          fi
+          ;;
+      esac
+    done < <(git diff --name-only --diff-filter=ACMR "$MERGE_BASE" "$HEAD_REF" 2>/dev/null || true)
+  fi
+  # Unione con tutti i compose presenti nel working tree (robusto anche
+  # se eseguito localmente senza diff).
+  shopt -s nullglob
+  for f in stacks/*/compose.yml; do
+    found=0
+    for existing in "${FILES[@]:-}"; do
+      [ "$existing" = "$f" ] && found=1 && break
+    done
+    [ "$found" -eq 0 ] && FILES+=("$f")
+  done
+  shopt -u nullglob
+fi
+
+if [ "${#FILES[@]}" -eq 0 ]; then
+  echo "check-network-policy: nessun file Compose da analizzare"
+  exit 0
+fi
+
+# ---------------------------------------------------------------------
+# Analisi Compose (AWK line-based). Output:
+#   OK|ALLOWED|VIOLATION ...
+# ---------------------------------------------------------------------
+AWK_PROG="$TMP_DIR/check.awk"
+cat > "$AWK_PROG" <<'AWK'
+function strip_comment(line,   out, i, c, q, prev) {
+  out = ""; q = "";
+  for (i = 1; i <= length(line); i++) {
+    c = substr(line, i, 1);
+    if (q != "") {
+      if (c == q) q = "";
+      out = out c;
+    } else if (c == "\"" || c == "\047") {
+      q = c; out = out c;
+    } else if (c == "#") {
+      prev = (i > 1) ? substr(line, i - 1, 1) : " ";
+      if (prev ~ /[ \t]/) break;
+      out = out c;
+    } else {
+      out = out c;
+    }
+  }
+  return out;
+}
+function trim(s) { gsub(/^[ \t]+|[ \t]+$/, "", s); return s; }
+function unquote(s) {
+  s = trim(s);
+  if (length(s) >= 2 && ((substr(s,1,1) == "\"" && substr(s,length(s),1) == "\"") || (substr(s,1,1) == "\047" && substr(s,length(s),1) == "\047"))) {
+    s = substr(s, 2, length(s) - 2);
+  }
+  return s;
+}
+function lead_indent(s,   i, n) {
+  n = 0;
+  for (i = 1; i <= length(s); i++) {
+    if (substr(s, i, 1) == " ") n++;
+    else break;
+  }
+  return n;
+}
+function has_ipv4(s) {
+  return s ~ /([0-9]{1,3}\.){3}[0-9]{1,3}/;
+}
+function flag(kind, msg) {
+  nviol++;
+  v_kind[nviol] = kind;
+  v_svc[nviol] = current_service;
+  v_line[nviol] = NR;
+  v_msg[nviol] = msg;
+}
+function check_port_entry(entry, line) {
+  e = trim(entry);
+  if (e == "") return;
+  sub(/^-+[ \t]*/, "", e);
+  e = unquote(e);
+  if (e == "") return;
+  if (e ~ /^\[::\]/ || e ~ /^:::/) return;       # bind IPv6 esplicito
+  if (has_ipv4(e) || e ~ /0\.0\.0\.0/) {
+    flag("ingress", "binding porta IPv4: " e);
+  } else if (e ~ /:/) {
+    flag("ingress", "porta pubblicata senza [::] esplicito (IPv4 implicito): " e);
+  } else if (e ~ /^[0-9]+/) {
+    flag("ingress", "porta pubblicata senza [::] esplicito (IPv4 implicito): " e);
+  }
+}
+BEGIN {
+  FS = "\t";
+  while ((getline rec < policyfile) > 0) {
+    split(rec, a, "\t");
+    svc = a[1]; scope = a[3]; status = a[7];
+    if (status == "VALID") {
+      ex_has[svc] = 1;
+      if (ex_scope[svc] != "ingress-and-egress") ex_scope[svc] = scope;
+      ex_review[svc] = a[6];
+    } else if (status == "EXPIRED") {
+      ex_expired[svc] = 1;
+      ex_review[svc] = a[6];
+    }
+  }
+  close(policyfile);
+  FS = " ";
+  section = ""; current_service = ""; service_indent = 0;
+  in_ports = 0; port_indent = 0; stack_name = "";
+}
+{
+  raw = $0; sub(/\r$/, "", raw);
+  line = strip_comment(raw);
+  trimmed = trim(line);
+  indent = lead_indent(line);
+  if (trimmed == "") next;
+
+  if (indent == 0) {
+    if (trimmed ~ /^name:[ \t]*/) {
+      v = trimmed; sub(/^name:[ \t]*/, "", v); stack_name = unquote(v);
+    }
+    if (trimmed ~ /^services:/) { section = "services"; service_indent = 0; current_service = ""; in_ports = 0; }
+    else if (trimmed ~ /^networks:/) { section = "networks"; current_service = ""; in_ports = 0; }
+    else if (trimmed ~ /^[A-Za-z0-9_.-]+:/) { section = ""; current_service = ""; in_ports = 0; }
+  }
+
+  if (section == "services") {
+    if (indent > 0) {
+      if (service_indent == 0) service_indent = indent;
+      if (indent == service_indent && trimmed ~ /^[^-#][^:]*:/) {
+        current_service = trimmed; sub(/:.*/, "", current_service); current_service = unquote(trim(current_service));
+        in_ports = 0;
+      }
+    }
+  }
+
+  # Ports block detection (service context).
+  if (section == "services" && current_service != "") {
+    if (in_ports) {
+      if (trimmed ~ /^-/ && indent >= port_indent) {
+        sub(/^[ \t]*-[ \t]*/, "", trimmed);
+        check_port_entry(trimmed);
+        next;
+      } else if (indent > port_indent) {
+        check_port_entry(trimmed);
+        next;
+      } else {
+        in_ports = 0;
+      }
+    }
+    if (trimmed ~ /^ports:[ \t]*/) {
+      rest = trimmed; sub(/^ports:[ \t]*/, "", rest);
+      if (rest != "" && rest !~ /^#/) {
+        gsub(/^\[|\]$/, "", rest);
+        n = split(rest, arr, ",");
+        for (i = 1; i <= n; i++) check_port_entry(arr[i]);
+      }
+      in_ports = 1; port_indent = indent;
+      next;
+    }
+  }
+
+  lower = tolower(trimmed);
+  if (lower ~ /^ipv4_address:[ \t]*/) {
+    flag("network", "ipv4_address vietato in ipv6-only: " trimmed);
+  } else if (lower ~ /^enable_ipv4:[ \t]*/) {
+    val = lower; sub(/^enable_ipv4:[ \t]*/, "", val); val = trim(val);
+    if (val ~ /^(true|yes|on|1)$/) flag("network", "enable_ipv4 attivo: " trimmed);
+  } else if (lower ~ /^gateway_mode_ipv4:[ \t]*isolated/) {
+    : # isolamento IPv4: non apre IPv4
+  } else if (lower ~ /^host_ip:[ \t]*/) {
+    val = trimmed; sub(/^[^:]*:[ \t]*/, "", val); val = unquote(val);
+    if (has_ipv4(val) || val == "0.0.0.0") flag("ingress", "host_ip IPv4: " trimmed);
+  } else if (lower ~ /^(subnet|gateway|ip_range|host_bind|base):[ \t]*/) {
+    val = trimmed; sub(/^[^:]*:[ \t]*/, "", val); val = unquote(val);
+    if (has_ipv4(val)) flag("network", "subnet/gateway IPv4 in ipv6-only: " trimmed);
+  } else if (lower ~ /enable_ipv4/ && lower ~ /(true|yes|on)/) {
+    flag("network", "opzione IPv4 attiva: " trimmed);
+  } else if (lower ~ /enable_ip_masquerade/ && lower ~ /(true|yes|on)/) {
+    flag("network", "masquerade/NAT IPv4 attivo: " trimmed);
+  } else if (lower ~ /^network_mode:[ \t]*host/) {
+    # non è IPv4 di per sé, ma elude il modello di rete gestito
+    flag("network", "network_mode: host non ammesso dal modello di rete");
+  }
+  if (trimmed ~ /(^|[^0-9])0\.0\.0\.0([^0-9]|$)/) {
+    flag("ingress", "binding 0.0.0.0 vietato in ipv6-only: " trimmed);
+  }
+}
+END {
+  for (i = 1; i <= nviol; i++) {
+    svc = v_svc[i];
+    target = (svc != "") ? svc : (stack_name != "" ? stack_name : "*");
+    kind = v_kind[i];
+    allowed = 0;
+    if (ex_has[target]) {
+      if (ex_scope[target] == "ingress-and-egress") allowed = 1;
+      else if (ex_scope[target] == "egress-only" && kind != "ingress") allowed = 1;
+      if (allowed) {
+        printf "ALLOWED|%s:%d|service=%s|scope=%s|review_after=%s|%s\n", FILENAME, v_line[i], target, ex_scope[target], ex_review[target], v_msg[i];
+        continue;
+      }
+      if (kind == "ingress" && ex_scope[target] == "egress-only") {
+        printf "VIOLATION|%s:%d|service=%s|eccezione egress-only non copre ingresso IPv4|%s\n", FILENAME, v_line[i], target, v_msg[i];
+        continue;
+      }
+    }
+    if (ex_expired[target]) {
+      printf "VIOLATION|%s:%d|service=%s|eccezione scaduta (review_after=%s)|%s\n", FILENAME, v_line[i], target, ex_review[target], v_msg[i];
+      continue;
+    }
+    printf "VIOLATION|%s:%d|service=%s|nessuna eccezione dual-stack approvata sul branch base|%s\n", FILENAME, v_line[i], (svc != "" ? svc : stack_name), v_msg[i];
+  }
+}
+AWK
+
+TOTAL_VIOLATIONS=0
+TOTAL_ALLOWED=0
+for f in "${FILES[@]}"; do
+  if [ ! -f "$f" ]; then
+    echo "check-network-policy: file non trovato: $f" >&2
+    exit 2
+  fi
+  # Solo estensioni YAML/Compose; i file di documentazione sono ignorati.
+  case "$f" in
+    *.md|*.txt|README*) continue ;;
+  esac
+  out="$(awk -v policyfile="$TMP_DIR/policy.tsv" -f "$AWK_PROG" "$f")"
+  if [ -n "$out" ]; then
+    while IFS= read -r row; do
+      [ -n "$row" ] || continue
+      status="${row%%|*}"
+      rest="${row#*|}"
+      loc="${rest%%|*}"
+      rest="${rest#*|}"
+      svcpart="${rest%%|*}"
+      rest="${rest#*|}"
+      detail="${rest%%|*}"
+      msg="${rest#*|}"
+      if [ "$status" = "ALLOWED" ]; then
+        echo "NETWORK-POLICY-ALLOWED: $loc $svcpart $detail — $msg"
+        TOTAL_ALLOWED=$((TOTAL_ALLOWED + 1))
+      else
+        echo "NETWORK-POLICY-VIOLATION: $loc $svcpart $detail — $msg" >&2
+        TOTAL_VIOLATIONS=$((TOTAL_VIOLATIONS + 1))
+      fi
+    done <<EOF
+$out
+EOF
+  fi
+done
+
+echo "check-network-policy: analizzati ${#FILES[@]} file Compose (policy da $BASE:$POLICY_REL, oggi $TODAY): $TOTAL_VIOLATIONS violazioni, $TOTAL_ALLOWED eccezioni applicate, $WARNINGS warning"
+if [ "$TOTAL_VIOLATIONS" -gt 0 ]; then
+  exit 1
+fi
+exit 0

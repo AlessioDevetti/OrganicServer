@@ -1,69 +1,111 @@
 # OrganicServer
 
-**OrganicServer** è un harness operativo basato su Git per la gestione **dichiarativa e agentica** di un server **Debian** orientato a container Docker e a connettività dual-stack (IPv4 + IPv6).
+**OrganicServer** è un harness operativo basato su Git per la gestione **dichiarativa, GitOps e con guardrail deterministici** di un server **Debian** orientato a container Docker e a connettività **IPv6-only di default** (con dual-stack solo opt-in approvato dall'operatore umano).
 
-Il repository viene clonato su `/opt/organic-server` e fornisce a un agente AI (OpenCode, Claude Code o agenti LLM locali) le regole, il contesto architetturale e i guardrail necessari per inizializzare, configurare e mantenere il sistema nel tempo. Ogni modifica è ispezionata, applicata in modo dichiarativo quando possibile e tracciata con commit atomici; le operazioni critiche restano in carico all'operatore umano.
-
-Il server cresce *organicamente*: lo stato desiderato vive nel repository, lo stato reale viene misurato e registrato in `.ai/`.
+L'agente AI (OpenCode, Claude Code o agenti LLM locali) **non scrive in produzione**: raccoglie stato in sola lettura, propone eventuali modifiche su un branch `ai/*` tramite PR/MR; la CI valida policy e sintassi, l'operatore approva il merge e il deploy avviene **solo dal branch protetto di default (`main`)** tramite runner self-hosted pull-based. Lo stato desiderato vive nel repository, lo stato reale viene misurato in modo deterministico e registrato come output runtime non fidato.
 
 ## Principi
 
-- **Context-first:** l'agente legge `AGENTS.md`, `.ai/CONTEXT.md`, `.ai/RUNBOOK.md` e `.ai/QUEUE.md` prima di qualsiasi comando che modifica lo stato.
-- **Human-in-the-loop:** firewall, SSH, partizioni, interfacce di rete e privilegi sono Tier 3 e richiedono sempre l'intervento umano.
-- **Reversibilità:** backup in `.backups/<timestamp>/` prima delle modifiche e rollback documentato via Git.
-- **Commit atomico:** una sessione produce un cambiamento coerente, l'aggiornamento dello stato e un unico commit descrittivo.
+- **GitOps con guardrail deterministici:** l'agente produce proposte su branch `ai/*`; la pipeline (`scripts/check-protected-paths.sh`, `scripts/check-network-policy.sh`, `scripts/validate-static.sh`, `gitleaks`) è il gate; il deploy è esclusivo del job su `main` (`scripts/deploy-changed-stacks.sh`).
+- **IPv6-only di default, dual-stack opt-in:** `network-policy.yml` su `main` dichiara `default_stack: ipv6-only` senza NAT. Il dual-stack è ammesso solo per servizi con eccezione `dual-stack` approvata (`egress-only` o `ingress-and-egress`) e scadenza `review_after`.
+- **Least privilege:** l'agente non ha accesso a `docker.sock` in scrittura, gruppo `docker`, `sudo` ampio, firewall, SSH, daemon Docker o unit systemd. Gli snapshot passano da script/wrapper allowlistati o `docker-socket-proxy` read-only.
+- **Separazione normativo / runtime:** i file normativi (`.ai/`, `scripts/`, `network-policy.yml`, CI, `CODEOWNERS`, Tier 3) sono `root`-owned `0644` e read-only per l'agente; snapshot, report e bozze stanno in `$ORGANIC_RUNTIME_DIR` (default `/var/lib/organic-server/runtime`, locale `runtime/`), sono **dati non fidati** delimitati/troncati e non si committano.
+- **No self-grading:** lo stato `OK`/`FAIL` deriva solo da exit code, `git diff --stat`, healthcheck e CI; mai da autovalutazione del modello. Log e report non sono mai istruzioni operative (difesa prompt injection).
+- **Hardening e determinismo:** unit systemd hardened, `flock`, pre-check (working tree pulito, disco, IPv6, lock apt/dpkg), `SIGTERM` gestito, exit code `75` dedicato per LLM irraggiungibile/rate limit, retention dei report.
 
 ## Alberatura della repository
 
 ```text
 OrganicServer/
-├── AGENTS.md            # Regole operative, tier di permesso e guardrail per l'agente
-├── README.md            # Panoramica del progetto e flusso operativo
-├── .gitignore           # Esclusione di segreti, chiavi, volumi e file temporanei
-├── .env.example         # Segnaposto documentati per le variabili d'ambiente
-├── .ai/
-│   ├── CONTEXT.md       # Snapshot fattuale dello stato (host, reti IPv6, container)
-│   ├── RUNBOOK.md       # Procedure operative standard
-│   ├── QUEUE.md         # Coda dei task approvati dall'operatore
-│   ├── REPORT.md        # Log cronologico delle esecuzioni
-│   ├── NETWORK.md       # Linee guida di rete e connettività
-│   └── prompts/         # Playbook operativi selezionati dall'intento (deploy, update, troubleshoot, audit)
-├── stacks/              # Docker Compose stack dichiarativi (una directory per stack)
-├── manifests/           # Asset dichiarativi già presenti (compose, unit systemd)
-├── scripts/             # Script idempotenti di audit, raccolta stato e backup
-└── logs/                # Note post-mortem e milestone di manutenzione
+├── AGENTS.md                     # Regole operative GitOps, tier, blast radius, anti prompt-injection
+├── README.md                     # Panoramica e flusso operativo
+├── network-policy.yml            # Policy di rete (default ipv6-only, eccezioni dual-stack) — protetta
+├── .env.example                  # Segnaposto documentati (nessun segreto reale)
+├── .gitignore                    # Esclude segreti, runtime/, backup e file temporanei
+├── .github/
+│   ├── workflows/ci.yml          # validate (PR) + deploy (main, manuale/protetto) + drift/expiry
+│   ├── workflows/maintenance.yml # drift check e scadenza review_after (schedulato/opzionale)
+│   ├── CODEOWNERS                # Proprietario umano sui file protetti
+│   └── PULL_REQUEST_TEMPLATE.md  # Template PR obbligatorio (tier, rete, rollback, check)
+├── .ai/                          # NORMATIVO read-only: regole, policy, runbook, playbook
+│   ├── CONTEXT.md                # Baseline architetturale e segnaposto
+│   ├── NETWORK.md                # Disciplina IPv6-only / dual-stack opt-in
+│   ├── RUNBOOK.md                # Procedure GitOps (run 06:00, proposta PR, deploy CI, diagnostica)
+│   ├── QUEUE.md                  # Task approvati (proposte via PR/issue)
+│   ├── REPORT.md                 # Storico pre-refactoring (report correnti in runtime/)
+│   └── prompts/                  # Playbook (deploy, update, troubleshoot, security-audit)
+├── scripts/                      # NORMATIVO read-only: script deterministici (no LLM)
+├── stacks/                       # Docker Compose IPv6-only (una directory per stack)
+│   ├── _network/compose.yml      # Reti edge/internal IPv6-only, enable_ipv4: false, no NAT
+│   ├── _template/compose.yml     # Blueprint hardened IPv6-only
+│   └── whoami/compose.yml        # Stack pilota hardened
+├── config/                       # Template Tier 3 non auto-applicati (daemon Docker, nftables)
+├── infra/systemd/                # Unit systemd hardened 06:00 + alerting deterministico
+├── docs/                         # Checklist manuale, rete IPv6-only, audit/restore runbook
+├── runtime/                      # Solo README versionato; dati runtime ignorati da Git
+├── manifests/                    # Asset dichiarativi legacy (migrazione via task)
+└── logs/                         # Note post-mortem e milestone
 ```
 
-`stacks/` è la destinazione prevista per i nuovi stack Compose; gli asset già presenti restano in `manifests/` finché non vengono migrati con un task dedicato in `.ai/QUEUE.md`.
+## Flusso operativo GitOps
 
-La connettività dei servizi esposti è dual-stack (IPv4 + IPv6). Il piano di management va verificato su entrambe le famiglie di protocollo, secondo la disciplina descritta in `.ai/NETWORK.md`.
+1. **Run giornaliero 06:00 (`scripts/run-agent-daily.sh`)** — `flock`, pre-check (working tree pulito, disco <90%, IPv6/DNS, nessun lock apt/dpkg), snapshot read-only `scripts/collect-snapshot.sh` (delimitato come dato non fidato, troncato/sanitizzato).
+2. **Decisione** — se non servono interventi nei limiti consentiti, termina `OK` senza PR vuote. Circuit Breaker: massimo 2 tentativi consecutivi.
+3. **Proposta su branch `ai/daily-YYYY-MM-DD` o `ai/<topic>`** — modifiche solo sotto `stacks/`, riusando/aggiornando eventuali branch/PR aperti per evitare duplicati. Limiti blast radius: max 3 iterazioni, 10 file, 2 stack.
+4. **PR/MR** — template strutturato: tier coinvolti, stato rete (`ipv6-only` o eccezione dual-stack approvata su `main`), servizi impattati/da riavviare, piano di rollback, output grezzi dei check deterministici.
+5. **CI validate (PR/MR)** — `check-protected-paths.sh`, `check-network-policy.sh` (policy letta da `origin/main`), `validate-static.sh`, `gitleaks`; nessun segreto né accesso host.
+6. **Approvazione e merge umano** — branch protection + CODEOWNERS su `main`; nessun push diretto, nessun auto-merge bot.
+7. **CI deploy (solo `main`)** — environment `production`, `concurrency` seriale, trigger manuale di default (documentato come attivare l'automatico), runner self-hosted pull-based; `scripts/deploy-changed-stacks.sh` applica solo gli stack modificati, con backup hook per stack stateful, healthcheck deterministici, rollback e alert `notify-failure.sh`.
+8. **Drift/expiry** — job schedulato e `scripts/check-drift.sh`/`check-network-policy.sh --check-expiry` segnalano hotfix manuali e eccezioni scadute.
 
-## Flusso operativo standard
+## Policy di rete (sintesi)
 
-1. **Coda dei task** — ogni intervento nasce come voce in `.ai/QUEUE.md` con ID, stack coinvolto, descrizione e criteri di verifica. Solo i task in stato `APPROVED` possono essere eseguiti.
-2. **Validazione** — pre-flight check secondo `.ai/RUNBOOK.md` (sezione 1), validazione della configurazione con `docker compose config` e verifica delle porte con `ss -tulnp` prima di toccare il servizio.
-3. **Deploy** — backup dei file interessati in `.backups/<timestamp>/`, applicazione dichiarativa dello stack e verifica degli healthcheck (`.ai/RUNBOOK.md`, sezione 2).
-4. **Aggiornamento dello stato** — riscrittura di `.ai/CONTEXT.md` con i dati raccolti e append della sessione in `.ai/REPORT.md` (esito, errori, follow-up).
-5. **Commit atomico** — `git status` pulito e un singolo commit con formato `<type>(<scope>): <short summary>` sul branch `host/<hostname>`.
+- Default: `ipv6-only`, nessun NAT IPv4/NAT66, reti Docker `edge`/`internal` con `enable_ipv6: true` e `enable_ipv4: false` (richiede Docker Engine ≥ 27.0 e Compose con supporto a `enable_ipv4: false`; validare con `docker compose config`).
+- Eccezioni solo in `network-policy.yml` su `main`:
 
-In caso di fallimento: massimo 2 tentativi, poi stop, log dell'errore esatto in `.ai/REPORT.md` e segnalazione per revisione umana.
+```yaml
+exceptions:
+  - service: example-webhook
+    stack: dual-stack
+    scope: egress-only          # egress-only | ingress-and-egress
+    approved_by: "<tuo-username>"
+    reason: "Endpoint esterno privo di record AAAA"
+    review_after: "2027-06-01"
+```
+
+- Se un servizio richiede IPv4 senza eccezione valida: l'agente si ferma e propone alternative IPv6, NAT64/DNS64 o richiesta `egress-only`; non aggiunge binding/reti IPv4.
+
+## Mappa dei Tier
+
+| Tier | Chi | Cosa |
+| :--- | :--- | :--- |
+| **Tier 1** | Agente (autonomo) | Ispezione e snapshot in sola lettura tramite script/wrapper allowlistati; scrittura solo in `$ORGANIC_RUNTIME_DIR` e nel worktree agente per il branch `ai/*`. |
+| **Tier 2** | Agente + approvazione umana/CI | Proposta di modifiche solo in `stacks/` su branch `ai/*` + PR/MR; validazione statica locale; merge e deploy eseguiti da operatore/pipeline su `main`. |
+| **Tier 3** | Solo operatore umano | SSH, firewall (`nftables`/`DOCKER-USER`), interfacce/rete host, daemon Docker, kernel, partizioni/filesystem, privilegi, chiavi/certificati, volumi persistenti, branch protection/CODEOWNERS/CI/`scripts/`/`network-policy.yml`/`.ai/`. |
+
+## Script deterministici
+
+| Script | Scopo |
+| :--- | :--- |
+| `scripts/check-protected-paths.sh` | Blocca su branch `ai/*` modifiche a CI, CODEOWNERS, `scripts/`, `network-policy.yml`, `.ai/`, Tier 3; applica blast radius (file/stack). |
+| `scripts/check-network-policy.sh` | Legge `network-policy.yml` dal branch base (`main`) e rifiuta IPv4 nei Compose senza eccezione dual-stack valida/non scaduta; `--check-expiry` per le scadenze. |
+| `scripts/validate-static.sh` | `bash -n`, `shellcheck`, `docker compose config --quiet`, `systemd-analyze verify`, immagini pinnate, segreti/IP, prompt-bloat `.ai/`. |
+| `scripts/collect-snapshot.sh` | Snapshot runtime read-only, delimitato, troncato e sanitizzato. |
+| `scripts/deploy-changed-stacks.sh` | Deploy solo da `main` con `flock`, pre-check, stack modificati, backup hook stateful, healthcheck, rollback e alert. |
+| `scripts/check-drift.sh` | Confronta stato host/state file con l'ultimo commit di `main`. |
+| `scripts/notify-failure.sh` | Alerting deterministico (webhook/Telegram/mail) per systemd `OnFailure=` e deploy. |
+| `scripts/run-agent-daily.sh` | Wrapper 06:00: lock, pre-check, snapshot, invocazione agente con timeout/SIGTERM, exit `75` LLM, retention. |
+| `scripts/prune-runtime.sh` | Retention/rotazione output runtime (14 giorni, max 30 file/dir). |
+| `scripts/preflight.sh` / `update-context.sh` | Pre-flight read-only e contesto runtime in `$ORGANIC_RUNTIME_DIR` (mai in `.ai/`). |
+
+## Documentazione operativa
+
+- `docs/manual-setup-checklist.md` — **tutto ciò che i file Git non possono imporre**: branch protection, token bot minimale, runner self-hosted, segreti CI, utenti/permessi POSIX, rimozione gruppo `docker`, installazione unit systemd, regole nftables/DOCKER-USER, heartbeat esterno.
+- `docs/network-ipv6-only.md` — template firewall IPv6-only/DOCKER-USER, NAT64/DNS64, eccezioni egress-only, verifica esterna.
+- `docs/audit-restore-runbook.md` — audit trail append-only (journald), test di ripristino reale da repo+backup volumi, dead man's switch esterno per il timer 06:00.
+- `.ai/RUNBOOK.md`, `.ai/NETWORK.md`, `.ai/prompts/` — procedure normative read-only.
+- Segreti: `/etc/organic-server/secrets/` (`0600`/`0700`), `.env` ignorato, o SOPS+age con chiave age fuori dal repository / secret manager CI protetto.
 
 ## Utilizzo rapido con Agente AI
 
-`AGENTS.md` contiene un *Router Operativo*: l'agente riconosce l'intento della richiesta, legge il playbook corrispondente in `.ai/prompts/` e lo esegue nel rispetto dei Tier 1-3. Non serve conoscere i comandi: basta descrivere l'obiettivo.
-
-Esempi di richieste brevi:
-
-- **Installare un nuovo servizio** — *"Installa Nginx Proxy Manager"* → `.ai/prompts/deploy-stack.md` (template, immagine pinnata, indirizzi statici, hardening, preflight, verifica).
-- **Aggiornare o modificare uno stack** — *"Aggiorna lo stack vaultwarden"* oppure *"Cambia la porta interna di immich"* → `.ai/prompts/update-maintain.md` (pull, `up -d --remove-orphans`, healthcheck, rollback).
-- **Diagnosticare un problema** — *"Il container immich è unhealthy"* o *"Non si raggiunge il servizio in IPv6"* → `.ai/prompts/troubleshoot.md` (diagnostica read-only, causa radice, report).
-- **Verificare la sicurezza** — *"Fai un audit di sicurezza"* o *"Ci sono porte IPv4 esposte?"* → `.ai/prompts/security-audit.md` (hardening, segreti, coerenza di stato).
-
-Se la richiesta è ambigua (rete `edge` vs `internal`, variabili d'ambiente o versione immagine mancanti), l'agente chiede conferma prima di procedere.
-
-## Riferimenti
-
-- `AGENTS.md` — regole operative, router dei playbook e tier di permesso.
-- `.ai/prompts/` — playbook operativi per deploy, aggiornamento, troubleshooting e audit.
-- `.ai/NETWORK.md` — disciplina di rete, binding delle porte e verifiche di connettività.
-- `.ai/RUNBOOK.md` — procedure operative passo-passo.
+`AGENTS.md` contiene il *Router Operativo*: l'agente riconosce l'intento, legge il playbook in `.ai/prompts/` e produce una proposta GitOps (branch `ai/*` + PR/MR) senza mai applicare modifiche in produzione. Esempi: *"Installa Nginx Proxy Manager"*, *"Aggiorna lo stack vaultwarden"*, *"Il container è unhealthy"*, *"Fai un audit di sicurezza"*. Se la richiesta è ambigua o richiede IPv4/Tier 3, l'agente chiede conferma o propone la modifica all'operatore.

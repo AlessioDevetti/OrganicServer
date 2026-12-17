@@ -1,87 +1,62 @@
-# `stacks/_template` — blueprint hardened dual-stack (IPv4 + IPv6)
+# `stacks/_template` — blueprint hardened IPv6-only (default)
 
-Questa directory è il modello obbligatorio per ogni nuovo stack in `stacks/`.
-Non va deployata così com'è: serve a copiare la struttura e l'hardening di
-base, riducendo il rischio di dimenticare un vincolo di sicurezza.
+Questa directory è il modello obbligatorio per ogni nuovo stack in `stacks/`. Non va deployata così com'è: serve a copiare struttura e hardening di base, riducendo il rischio di dimenticare un vincolo. Riferimenti: `AGENTS.md`, `.ai/NETWORK.md`, `network-policy.yml`, `.ai/RUNBOOK.md`.
 
-Riferimenti: `AGENTS.md` (sezioni 5–7), `.ai/NETWORK.md`, `.ai/RUNBOOK.md`.
+## 1. Proporre un nuovo stack (GitOps)
 
-## 1. Creare un nuovo stack
+L'agente lavora solo su un branch `ai/*` e apre una PR/MR; non esegue deploy. L'operatore approva il merge; il deploy avviene dalla pipeline su `main`.
 
 ```bash
+git fetch origin
+git switch -c "ai/<servizio>" origin/main
 cp -r stacks/_template "stacks/<servizio>"
 ```
 
-Poi rinominare la directory e modificare `stacks/<servizio>/compose.yml`.
-
-## 2. Campi da modificare (e come)
+## 2. Campi da modificare
 
 | Campo | Cosa fare |
 | :--- | :--- |
-| `name:` | Sostituire `organic-template` con il nome dello stack (minuscolo, trattini). Deve essere univoco sulla macchina. |
-| `services.example-app:` | Rinominare il servizio con il nome reale; un servizio per container, nome stabile. |
-| `image:` | Usare un tag di versione preciso o, meglio, un digest `image@sha256:...`. Mai `:latest` né tag mobili. |
-| `command:` | Sostituire il comando placeholder con quello del servizio reale. |
-| `user:` | Mantenere un UID/GID non-root esplicito. Se i volumi sono posseduti da un altro utente, usare quel `PUID:PGID` e documentarlo. |
-| `env_file.path` | Puntare a `/etc/organic-server/secrets/<servizio>.env`. Il file reale resta fuori dal repository (permessi `0600`, directory `0700`). |
-| `networks` + `ipv4_address`/`ipv6_address` | Scegliere **una** rete pertinente e host ID deterministici secondo `.ai/NETWORK.md`: backend/database su `internal` da `.10`/`::10`; reverse proxy/edge su `edge` da `.20`/`::20`. Registrare la tupla in `.ai/CONTEXT.md`. |
-| `expose:` | Dichiarare solo le porte interne realmente usate dal servizio. |
-| `healthcheck:` | Sostituire l'endpoint placeholder con un probe reale. Deve fallire quando il servizio non è pronto. |
-| `restart:` | Lasciare `unless-stopped` salvo motivazione esplicita documentata. |
-| `tmpfs` | Aggiungere altri path scrivibili solo se necessari, sempre con `noexec,nosuid` e una dimensione limitata. |
+| `name:` | Nome stack univoco (minuscolo, trattini). |
+| `services.example-app:` | Rinominare il servizio con il nome reale. |
+| `image:` | Tag preciso o digest `image@sha256:...`; mai `:latest`/tag mobili. |
+| `command:` | Comando reale del servizio. |
+| `user:` | UID/GID non-root esplicito; usare `PUID:PGID` del volume e documentarlo. |
+| `env_file.path` | `/etc/organic-server/secrets/<servizio>.env` (`0600`, dir `0700`), fuori dal repo. |
+| `networks` + `ipv6_address` | Una rete pertinente (`internal` da `::10`, `edge` da `::20`) con `ipv6_address` deterministico. **Nessun `ipv4_address`** salvo eccezione `dual-stack` approvata in `network-policy.yml` su `main`. |
+| `expose:` | Solo porte interne realmente usate. |
+| `healthcheck:` | Probe reale su `[::1]` o indirizzo IPv6 del servizio. |
+| `restart:` | `unless-stopped` salvo motivazione. |
+| `tmpfs` | Altri path scrivibili solo se necessari, con `noexec,nosuid` e size limitata. |
+| `healthchecks.txt` (opzionale) | Endpoint esterni per il deploy CI: righe `https://[...]/health` o `tcp://[host]:porta`. |
 
-### Rete e pubblicazione porte
+### Rete e pubblicazione porte (IPv6-only di default)
 
-- I servizi backend restano solo su `internal` e non pubblicano porte
-  sull'host: si raggiungono tramite gli indirizzi statici (IPv4 e IPv6).
-- Solo il reverse proxy può stare su `edge` e pubblicare porte. La
-  pubblicazione dual-stack è il default: un `ports:` del tipo `"8080:8080"`
-  o `"80:80"` espone su entrambe le famiglie.
-- Per vincolare una porta a una sola famiglia si usa il binding esplicito:
-  `"[::]:443:443/tcp"` (solo IPv6) oppure `"0.0.0.0:443:443/tcp"` (solo IPv4).
-  Nel caso dual-stack "paritario" evitare questi vincoli e lasciare il default.
-- Le reti `edge` e `internal` sono esterne e create da
-  `stacks/_network/compose.yml`: non ridefinirle nello stack.
+- Backend/database solo su `internal` (`internal: true`), senza `ports:`, con `expose:`.
+- Solo il reverse proxy può stare su `edge` e pubblicare porte, con binding IPv6 esplicito `"[::]:<porta>:<porta>/tcp"` e solo per porte autorizzate in `nftables`/`.ai/NETWORK.md`.
+- `0.0.0.0` o binding IPv4 impliciti sono rifiutati da `scripts/check-network-policy.sh` senza eccezione `dual-stack` valida in `network-policy.yml` su `main`.
+- Le reti `edge`/`internal` sono esterne e create da `stacks/_network/compose.yml` (IPv6-only, `enable_ipv4: false`, no NAT): non ridefinirle.
 
 ### Segreti
 
 - Nessun valore reale in `compose.yml`, `.env.example`, README o Git.
-- Il file `/etc/organic-server/secrets/<servizio>.env` va creato
-  dall'operatore con permessi `0600`; la directory con `0700`.
-- `required: false` serve solo a permettere la validazione sintattica in
-  ambienti senza segreti montati. In produzione il file deve esistere: se
-  manca, il servizio parte senza configurazione e va considerato un errore.
+- `/etc/organic-server/secrets/<servizio>.env` creato dall'operatore (`0600`, dir `0700`). `required: false` serve solo per la validazione statica: in produzione il file deve esistere (o usare SOPS+age/secret manager approvato).
 
 ## 3. Vincoli da non rimuovere mai
 
-Questi campi fanno parte del baseline di sicurezza. La loro rimozione rende
-lo stack non conforme e richiede un task `APPROVED` in `.ai/QUEUE.md`:
+- `user:` non-root esplicito; `security_opt: [no-new-privileges:true]`; `cap_drop: [ALL]` (eventuali `cap_add` singoli motivati); `read_only: true` con `tmpfs` limitati.
+- Nessun mount di `/var/run/docker.sock` o altri socket runtime; nessun `privileged`, `pid: host`, `network_mode: host`, `ipc: host`.
+- Solo reti `edge`/`internal` con `ipv6_address` statico; nessuna rete/subnet ad-hoc; nessun IPv4 senza eccezione approvata.
+- Immagine pinnata, `healthcheck` esplicito, `restart: unless-stopped`.
+- Segreti solo tramite `env_file` esterno o meccanismo cifrato approvato.
 
-- `user:` non-root esplicito (mai root, mai UID `0`).
-- `security_opt: [no-new-privileges:true]`.
-- `cap_drop: [ALL]`; eventuali `cap_add` devono essere singoli, motivati e
-  documentati nel task.
-- `read_only: true` con `tmpfs` limitati per `/tmp` e `/run`.
-- Nessun mount di `/var/run/docker.sock` o di altri socket del runtime.
-- Nessun `privileged: true`, nessun `pid: host`, `network_mode: host` o
-  `ipc: host`.
-- Solo reti `edge` / `internal` con indirizzi statici (`ipv4_address` +
-  `ipv6_address`); nessuna rete ad-hoc.
-- Immagine pinnata e `healthcheck` esplicito.
-- `restart: unless-stopped`.
-- Segreti solo tramite `env_file` esterno al repository o meccanismo
-  equivalente approvato.
+## 4. Validazione e PR/MR
 
-## 4. Validazione e deploy
-
-Dalla root del repository:
+Dalla root del repository (branch `ai/*`):
 
 ```bash
-docker compose -f stacks/<servizio>/compose.yml config
-grep -nE 'docker\.sock|privileged:\s*true|network_mode:\s*host' stacks/<servizio>/compose.yml   # nessun output
+scripts/validate-static.sh
+scripts/check-network-policy.sh --base origin/main --head HEAD
+scripts/check-protected-paths.sh --base origin/main --head HEAD --head-branch "$(git branch --show-current)"
 ```
 
-Il primo comando deve uscire con codice `0`; il secondo non deve trovare
-nulla. Seguire poi `.ai/RUNBOOK.md` (pre-flight, deploy, verifica dual-stack,
-rollback). Ogni deploy richiede un task `APPROVED` in `.ai/QUEUE.md` e il
-backup dei file in `.backups/<timestamp>/`.
+Tutti devono uscire `0`. Poi commit atomico, push del solo branch `ai/*` e PR/MR con `.github/PULL_REQUEST_TEMPLATE.md`. Non eseguire `docker compose up`/`restart` né deploy: il deploy è esclusivo del job CI sul branch protetto `main` (`scripts/deploy-changed-stacks.sh`).

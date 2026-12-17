@@ -1,0 +1,34 @@
+# ==================================================================
+# OrganicServer — Network policy (normativo, protetto)
+#
+# File di proprietà dell'operatore umano: modificabile solo tramite PR
+# approvata da CODEOWNERS e mai da branch ai/* (vedi scripts/check-protected-paths.sh).
+# Le pipeline leggono SEMPRE questo file dal branch protetto di default
+# (origin/main), mai dalla versione proposta nella PR/MR.
+#
+# default_stack:
+#   ipv6-only   stato implicito obbligatorio, senza NAT IPv4
+#   dual-stack  consentito SOLO per i servizi elencati in exceptions
+#
+# Campi di una eccezione:
+#   service:       nome del servizio Compose (services.<name>)
+#   stack:         deve essere "dual-stack"
+#   scope:
+#     egress-only        solo chiamate in uscita verso endpoint IPv4-only
+#     ingress-and-egress esposizione in ingresso su IPv4 (da evitare salvo necessità provata)
+#   approved_by:   username dell'operatore umano che approva (non un bot)
+#   reason:        motivazione verificabile
+#   review_after:  data YYYY-MM-DD; oltre la data l'eccezione è scaduta e la CI fallisce
+# ==================================================================
+
+default_stack: ipv6-only
+
+# Solo l'operatore umano può aggiungere/modificare eccezioni (protetto via CODEOWNERS e CI)
+exceptions: []
+# Esempio documentato (commentato):
+# - service: example-webhook
+#   stack: dual-stack
+#   scope: egress-only          # egress-only | ingress-and-egress
+#   approved_by: "<tuo-username>"
+#   reason: "Endpoint esterno privo di record AAAA"
+#   review_after: "2027-06-01"

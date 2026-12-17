@@ -1,0 +1,241 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# ======================================================================
+# OrganicServer — validate-static.sh
+#
+# Validazione statica deterministica, senza accesso alla produzione:
+#   1. bash -n sugli script
+#   2. shellcheck (se presente)
+#   3. docker compose -f ... config --quiet (se Docker Compose presente)
+#   4. systemd-analyze verify sulle unit (se presente)
+#   5. immagini pinnate (no :latest / tag mobili / tag mancante)
+#   6. scansione segreti: gitleaks (se presente) + pattern minimi
+#   7. scansione IP non documentali in code/config
+#   8. prompt-bloat: soglia su AGENTS.md + .ai/ (byte, righe, token stimati)
+#
+# Uso:
+#   scripts/validate-static.sh [--strict]
+#
+# --strict: considera FAIL l'assenza di bash, docker compose e shellcheck
+#           (usato in CI). gitleaks/systemd-analyze restano opzionali e
+#           vengono dichiarati SKIPPED se assenti.
+#
+# Soglie configurabili (env):
+#   AI_MAX_BYTES=131072  AI_MAX_LINES=2500  AI_MAX_TOKENS=32768
+#
+# Exit code: 0 = PASS, 1 = FAIL, 2 = errore d'uso.
+# ======================================================================
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$REPO_ROOT"
+
+STRICT=0
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --strict) STRICT=1; shift ;;
+    -h|--help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "validate-static: argomento sconosciuto: $1" >&2; exit 2 ;;
+  esac
+done
+
+AI_MAX_BYTES="${AI_MAX_BYTES:-131072}"
+AI_MAX_LINES="${AI_MAX_LINES:-2500}"
+AI_MAX_TOKENS="${AI_MAX_TOKENS:-32768}"
+
+FAIL=0
+pass() { printf 'PASS: %s\n' "$*"; }
+skip() { printf 'SKIPPED: %s\n' "$*"; }
+fail() { printf 'FAIL: %s\n' "$*" >&2; FAIL=$((FAIL + 1)); }
+warn() { printf 'WARN: %s\n' "$*" >&2; }
+
+echo "== 1. Sintassi bash =="
+shopt -s nullglob
+scripts=( scripts/*.sh )
+if [ "${#scripts[@]}" -eq 0 ]; then
+  skip "nessuno script in scripts/"
+else
+  for s in "${scripts[@]}"; do
+    if bash -n "$s" 2>/dev/null; then
+      pass "bash -n $s"
+    else
+      fail "bash -n $s"
+      bash -n "$s" >&2 || true
+    fi
+  done
+fi
+
+echo "== 2. shellcheck =="
+if command -v shellcheck >/dev/null 2>&1; then
+  if [ "${#scripts[@]}" -gt 0 ]; then
+    if shellcheck "${scripts[@]}"; then
+      pass "shellcheck ${#scripts[@]} script"
+    else
+      fail "shellcheck ha segnalato problemi"
+    fi
+  fi
+else
+  if [ "$STRICT" -eq 1 ]; then fail "shellcheck assente (--strict)"; else skip "shellcheck non installato"; fi
+fi
+
+echo "== 3. Sintassi Docker Compose =="
+shopt -s nullglob
+compose_files=( stacks/*/compose.yml )
+if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+  if [ "${#compose_files[@]}" -eq 0 ]; then
+    skip "nessun compose.yml sotto stacks/"
+  else
+    for f in "${compose_files[@]}"; do
+      if docker compose -f "$f" config --quiet >/dev/null 2>&1; then
+        pass "docker compose config --quiet $f"
+      else
+        fail "docker compose config --quiet $f"
+        docker compose -f "$f" config --quiet >&2 || true
+      fi
+    done
+  fi
+else
+  if [ "$STRICT" -eq 1 ]; then fail "docker compose assente (--strict)"; else skip "docker compose non installato/daemon non raggiungibile"; fi
+fi
+
+echo "== 4. systemd-analyze verify =="
+shopt -s nullglob
+unit_files=( infra/systemd/*.service infra/systemd/*.timer )
+if command -v systemd-analyze >/dev/null 2>&1; then
+  if [ "${#unit_files[@]}" -eq 0 ]; then
+    skip "nessuna unit in infra/systemd/"
+  else
+    for u in "${unit_files[@]}"; do
+      if systemd-analyze verify "$u" >/dev/null 2>&1; then
+        pass "systemd-analyze verify $u"
+      else
+        fail "systemd-analyze verify $u"
+        systemd-analyze verify "$u" >&2 || true
+      fi
+    done
+  fi
+else
+  skip "systemd-analyze non installato"
+fi
+
+echo "== 5. Immagini pinnate =="
+if [ "${#compose_files[@]}" -eq 0 ]; then
+  skip "nessun compose.yml"
+else
+  for f in "${compose_files[@]}"; do
+    while IFS= read -r line; do
+      img="$(printf '%s' "$line" | sed -n 's/^[[:space:]]*image:[[:space:]]*//p' | sed 's/[[:space:]]#.*$//' | tr -d '"' | tr -d "'" | sed 's/[[:space:]]*$//')"
+      [ -n "$img" ] || continue
+      if printf '%s' "$img" | grep -q '@sha256:'; then
+        continue
+      fi
+      last="${img##*/}"
+      if printf '%s' "$last" | grep -q ':'; then
+        tag="${last##*:}"
+        case "$tag" in
+          latest|stable|main|master|edge|rolling|nightly)
+            fail "tag immagine flottante '$img' in $f"
+            ;;
+        esac
+      else
+        fail "immagine senza tag/digest '$img' in $f"
+      fi
+    done < <(grep -nE '^[[:space:]]*image:' "$f" || true)
+  done
+  pass "controllo immagini completato su ${#compose_files[@]} compose"
+fi
+
+echo "== 6. Scansione segreti =="
+if command -v gitleaks >/dev/null 2>&1; then
+  if gitleaks detect --source . --no-git --redact --verbose; then
+    pass "gitleaks"
+  else
+    fail "gitleaks ha rilevato possibili segreti"
+  fi
+else
+  skip "gitleaks non installato (usare pattern minimi sottostanti)"
+fi
+
+# File .env reali tracciati (ammesso solo .env.example e *.env.example).
+bad_env="$(git ls-files | grep -E '(^|/)\.env($|\.)' | grep -vE '(^|/)\.env\.example$' || true)"
+if [ -n "$bad_env" ]; then
+  fail "file .env tracciato in Git: $(printf '%s' "$bad_env" | tr '\n' ' ')"
+else
+  pass "nessun file .env reale tracciato"
+fi
+
+# Pattern minimi (esclude questo script, che contiene le regex).
+secret_patterns='-----BEGIN ([A-Z0-9 ]+)?PRIVATE KEY-----|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}'
+if git grep -nIE "$secret_patterns" -- . ':(exclude)scripts/validate-static.sh' >/tmp/organic-secret-scan.$$ 2>/dev/null; then
+  if [ -s "/tmp/organic-secret-scan.$$" ]; then
+    fail "pattern segreto rilevato nei file tracciati (valori non stampati):"
+    sed 's/:.*$/: <redacted>/' "/tmp/organic-secret-scan.$$" >&2
+  else
+    pass "pattern segreti minimi"
+  fi
+else
+  pass "pattern segreti minimi"
+fi
+rm -f "/tmp/organic-secret-scan.$$"
+
+echo "== 7. Scansione IP non documentali =="
+# Ammessi: loopback/unspecified e range di documentazione RFC 5737/3849/4193.
+ip_hits="$(mktemp 2>/dev/null || mktemp -t organic-ip)"
+while IFS= read -r f; do
+  [ -f "$f" ] || continue
+  case "$f" in
+    *.md|docs/*|logs/*|runtime/*|.git/*) continue ;;
+  esac
+  # IPv4 non appartenenti ai range di documentazione o loopback.
+  grep -nEo '\b([0-9]{1,3}\.){3}[0-9]{1,3}\b' "$f" 2>/dev/null | while IFS= read -r hit; do
+    ip="${hit##*:}"
+    case "$ip" in
+      0.0.0.0|127.0.0.1|192.0.2.*|198.51.100.*|203.0.113.*) ;;
+      *) printf '%s:%s: IPv4 non documentale\n' "$f" "${hit%%:*}" >> "$ip_hits" ;;
+    esac
+  done
+  # IPv6: consentiti 2001:db8::/32, ULA fd00::/8, loopback/unspecified.
+  grep -nEo '([0-9a-fA-F]{1,4}:){2,}[0-9a-fA-F:]*' "$f" 2>/dev/null | while IFS= read -r hit; do
+    ip="${hit##*:}"
+    case "$ip" in
+      2001:db8:*|fd*:*|::1|::) ;;
+      *) printf '%s:%s: IPv6 non documentale\n' "$f" "${hit%%:*}" >> "$ip_hits" ;;
+    esac
+  done
+done < <(git ls-files -- 'stacks/*' 'config/*' 'scripts/*' '*.yml' '*.yaml' '*.json' '*.example' '*.nft' '*.sh' | grep -v '^scripts/validate-static.sh$' || true)
+if [ -s "$ip_hits" ]; then
+  fail "possibili indirizzi IP reali/non documentali:"
+  sort -u "$ip_hits" >&2
+else
+  pass "nessun IP reale/non documentale in code/config"
+fi
+rm -f "$ip_hits"
+
+echo "== 8. Prompt bloat in .ai/ =="
+ai_files=( AGENTS.md )
+for f in .ai/*.md .ai/prompts/*.md; do
+  [ -f "$f" ] && ai_files+=("$f")
+done
+total_bytes=0
+total_lines=0
+for f in "${ai_files[@]}"; do
+  if [ -f "$f" ]; then
+    b="$(wc -c < "$f" | tr -d ' ')"
+    l="$(wc -l < "$f" | tr -d ' ')"
+    total_bytes=$((total_bytes + b))
+    total_lines=$((total_lines + l))
+  fi
+done
+est_tokens=$(( (total_bytes + 3) / 4 ))
+echo "prompt-bloat: ${#ai_files[@]} file, ${total_bytes} byte, ${total_lines} righe, ~${est_tokens} token (limiti: ${AI_MAX_BYTES} byte / ${AI_MAX_LINES} righe / ${AI_MAX_TOKENS} token)"
+if [ "$total_bytes" -gt "$AI_MAX_BYTES" ]; then fail "prompt bloat: byte $total_bytes > $AI_MAX_BYTES"; fi
+if [ "$total_lines" -gt "$AI_MAX_LINES" ]; then fail "prompt bloat: righe $total_lines > $AI_MAX_LINES"; fi
+if [ "$est_tokens" -gt "$AI_MAX_TOKENS" ]; then fail "prompt bloat: token stimati $est_tokens > $AI_MAX_TOKENS"; fi
+[ "$FAIL" -eq 0 ] && pass "limiti prompt bloat rispettati" || true
+
+echo
+if [ "$FAIL" -gt 0 ]; then
+  echo "VALIDATE-STATIC RESULT: FAIL ($FAIL)"
+  exit 1
+fi
+echo "VALIDATE-STATIC RESULT: PASS"
+exit 0

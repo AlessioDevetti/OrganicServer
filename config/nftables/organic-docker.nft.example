@@ -1,16 +1,20 @@
 #!/usr/sbin/nft -f
-# OrganicServer - nftables baseline for dual-stack Docker workloads (IPv4+IPv6).
+# OrganicServer - nftables baseline IPv6-only (default, no NAT).
 #
 # TIER 3: human operator only. The agent must never load or modify this file
 # on the host; it may only read the active ruleset and report.
 #
-# Review and adapt before applying:
+# Default policy: IPv6-only, no NAT66 and no IPv4 NAT toward containers.
+# - Backend containers (internal network) are not reachable from outside.
+# - Only the reverse proxy publishes [::]:80/443 on the host, explicitly
+#   authorised; Docker publishing rules are constrained in DOCKER-USER.
+# - Dual-stack is opt-in only via an approved exception in network-policy.yml
+#   on main; add IPv4 rules ONLY for that exception and document scope
+#   (egress-only vs ingress-and-egress).
+#
+# Review and adapt before applying (Tier 3):
 #   nft -c -f config/nftables/organic-docker.nft.example
 #   nft -f  config/nftables/organic-docker.nft.example
-#
-# Docker installs its own NAT/filter chains. This table is an independent
-# baseline; a drop policy on `forward` can interfere with Docker forwarding,
-# so validate compatibility during a maintenance window before rollout.
 
 table inet organic_docker {
     chain input {
@@ -21,18 +25,16 @@ table inet organic_docker {
         ct state invalid drop
 
         # Essential ICMPv6: Neighbor Discovery, Router Advertisement, PMTUD.
-        # Never drop these types: IPv6 breaks without them.
         icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert, packet-too-big, destination-unreachable, time-exceeded, parameter-problem } accept
-
-        # Diagnostics: rate-limited echo request (IPv6 + IPv4).
         icmpv6 type echo-request limit rate 10/second burst 20 packets accept
-        icmp type { echo-request, destination-unreachable, time-exceeded, parameter-problem } limit rate 10/second burst 20 packets accept
 
-        # Management access is host-specific. Add explicit rules only after
-        # confirming the SSH port and source prefixes in .ai/CONTEXT.md.
-        # Examples (do not enable verbatim):
-        #   tcp dport 22 ip  saddr <MGMT_PREFIX_V4> accept
+        # Management access (SSH) is host-specific and IPv6-only by default.
+        # Add explicit allow rules only after confirming source prefixes:
         #   tcp dport 22 ip6 saddr <MGMT_PREFIX_V6> accept
+
+        # Reverse proxy published ports, IPv6 only.
+        # Replace <REVERSE_PROXY_V6> with the documented edge IPv6 address.
+        # ip6 daddr <REVERSE_PROXY_V6> tcp dport { 80, 443 } accept
     }
 
     chain forward {
@@ -43,20 +45,28 @@ table inet organic_docker {
 
         icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert, packet-too-big, destination-unreachable, time-exceeded, parameter-problem } accept
         icmpv6 type echo-request limit rate 10/second burst 20 packets accept
-        icmp type { echo-request, destination-unreachable, time-exceeded, parameter-problem } limit rate 10/second burst 20 packets accept
 
-        # Egress from the exposed network (IPv4 NAT + IPv6 native both leave here).
-        # The `internal` network has no route to the outside, so it needs no rule.
-        iifname "br-edge" accept
-
-        # Inbound traffic to exposed containers on `edge`.
-        # Authorize only explicit (container address, port) pairs taken from
-        # .ai/CONTEXT.md; never open a whole subnet or a port range.
-        # Examples (replace placeholders, do not copy verbatim):
-        #   ip  daddr 172.20.0.20          tcp dport 443 accept
-        #   ip6 daddr fd00:dead:beef:20::20 tcp dport 443 accept
-
-        # Reverse proxy -> backend on `internal` follows the edge egress
-        # rule above; responses are covered by established,related.
+        # Backend `internal` network (br-internal) is isolated: no forward.
+        # Only explicitly authorised inbound IPv6 to edge services:
+        # ip6 daddr <EDGE_SERVICE_V6> tcp dport <PORT> accept
     }
 }
+
+# DOCKER-USER runs before Docker's own permissive published-port rules.
+# It blocks IPv4 ingress toward containers by default when the host is
+# IPv6-only; Docker should not create IPv4 NAT rules for IPv6-only networks.
+# This template assumes Docker's `DOCKER-USER` chain exists (created by
+# Docker with iptables enabled). Validate compatibility before rollout.
+table ip filter {
+    chain DOCKER-USER {
+        # Drop all IPv4 forwarding toward containers (default IPv6-only).
+        # Explicit dual-stack exceptions require a human-approved policy
+        # exception and an explicit, documented rule before this drop.
+        ct state established,related accept
+        drop
+    }
+}
+
+# NOTE: if a future approved dual-stack exception uses egress-only IPv4,
+# NAT64/DNS64 at the gateway is preferred to per-container IPv4 NAT.
+# Add ingress IPv4 only with scope ingress-and-egress approved by the operator.

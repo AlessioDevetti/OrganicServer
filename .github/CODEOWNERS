@@ -1,0 +1,26 @@
+# CODEOWNERS — OrganicServer
+# Ogni file protetto richiede la review dell'operatore umano.
+# Sostituire <tuo-username> con l'username reale dell'operatore (senza parentesi).
+* @<tuo-username>
+
+# Pipeline CI/CD e template PR
+/.github/ @<tuo-username>
+/.github/CODEOWNERS @<tuo-username>
+/CODEOWNERS @<tuo-username>
+
+# Istruzioni normative e policy
+/AGENTS.md @<tuo-username>
+/.ai/ @<tuo-username>
+/network-policy.yml @<tuo-username>
+/policy/ @<tuo-username>
+
+# Script deterministici
+/scripts/ @<tuo-username>
+
+# Configurazioni Tier 3 / template non auto-applicati / unit systemd
+/config/ @<tuo-username>
+/infra/ @<tuo-username>
+/docs/ @<tuo-username>
+
+# Stack applicativi: ogni modifica passa comunque da PR approvata
+/stacks/ @<tuo-username>

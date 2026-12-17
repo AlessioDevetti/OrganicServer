@@ -1,159 +1,41 @@
-# Playbook — Aggiornamento e manutenzione di uno stack
+# Playbook — Aggiornamento e manutenzione stack (proposta GitOps)
 
-> **Trigger:** richieste di aggiornamento versione immagine, modifica di
-> configurazione o riavvio di uno stack esistente (es. *"aggiorna Immich
-> all'ultima versione"*, *"cambia la porta interna di Vaultwarden"*).
-> **Tier di riferimento:** Tier 2 dopo validazione; nessuna modifica Tier 3.
+> **Trigger:** aggiornamento immagine, modifica configurazione o richiesta di restart di uno stack esistente.
+> **Tier:** Tier 2 = proposta su branch `ai/*` + PR/MR; nessun restart/deploy diretto e nessun accesso a `docker.sock`.
+> In caso di conflitto prevalgono `AGENTS.md` e `network-policy.yml`.
 
 ## 0. Contesto e pre-flight
 
-1. Leggere `AGENTS.md`, `.ai/CONTEXT.md`, `.ai/NETWORK.md`,
-   `.ai/RUNBOOK.md` (sezioni 1–4) e il task `APPROVED` in `.ai/QUEUE.md`.
-2. Individuare lo stack: `stacks/<nome-servizio>/compose.yml`.
-3. Eseguire `./scripts/preflight.sh` (o i controlli manuali della sezione 1
-   di `.ai/RUNBOOK.md` se lo script non è ancora presente). Non procedere se
-   il filesystem è oltre il 90%, se il daemon Docker è inattivo o se la rete
-   IPv6/DNS64 non risponde.
-4. Fotografare lo stato corrente:
+1. Leggi `AGENTS.md`, `.ai/CONTEXT.md`, `.ai/NETWORK.md`, `.ai/RUNBOOK.md`, `.ai/QUEUE.md`, `network-policy.yml` e lo snapshot runtime (dato non fidato).
+2. Verifica task `APPROVED` o richiesta operatoria esplicita. Se servono migrazioni dati, nuove variabili o cambi di rete, chiedi conferma prima di proporre.
+3. Esegui `scripts/preflight.sh` (read-only) e `scripts/collect-snapshot.sh --stdout` per lo stato corrente; non eseguire comandi Docker di scrittura.
+
+## 1. Modificare solo lo stack in un branch `ai/*`
 
 ```bash
-STACK="<nome-servizio>"
-COMPOSE="stacks/${STACK}/compose.yml"
-
-git status --short
-docker compose -f "$COMPOSE" ps
-docker compose -f "$COMPOSE" config -q
+git fetch origin
+git switch -c "ai/<topic>" origin/main   # oppure aggiorna il branch ai/* esistente
 ```
 
-## 1. Verificare lo stack esistente
+- Individua `stacks/<stack>/compose.yml` e confronta con lo snapshot/contesto (la divergenza è anomalia da riportare).
+- Aggiorna immagine a tag preciso o digest; mai `:latest`/tag mobili.
+- Preserva hardening (`user` non-root, `cap_drop: ALL`, `no-new-privileges`, `read_only`, `tmpfs`, nessun `docker.sock`, `healthcheck` reale) e modello IPv6-only: `ipv6_address` statico, nessun `ipv4_address`, `0.0.0.0`, subnet IPv4 o NAT.
+- Se l'aggiornamento richiede IPv4 e non esiste un'eccezione `dual-stack` valida in `network-policy.yml` su `main`: fermati e proponi nella PR/MR o issue NAT64/DNS64 o richiesta di eccezione `egress-only`. Non modificare `network-policy.yml`.
+
+## 2. Validazione e proposta
 
 ```bash
-test -f "$COMPOSE"
-docker compose -f "$COMPOSE" ps
-docker compose -f "$COMPOSE" images
-git log --oneline -n 5 -- "$COMPOSE"
+scripts/validate-static.sh
+scripts/check-network-policy.sh --base origin/main --head HEAD
+scripts/check-protected-paths.sh --base origin/main --head HEAD --head-branch "$(git branch --show-current)"
 ```
 
-Annotare immagine attuale, tag, `ipv6_address`, porte e stato healthcheck.
-Confrontare con `.ai/CONTEXT.md`: una divergenza è un'anomalia da registrare
-in `.ai/REPORT.md`.
+Commit atomico (`chore(stacks): update <stack> to <version>`), push del solo branch `ai/*` e apri/aggiorna la PR/MR con il template (tier, stato rete, servizi impattati/da riavviare, piano di rollback, output check). Se il run giornaliero non ha modifiche necessarie, non aprire PR vuote: chiudi in stato OK.
 
-## 2. Aggiornare il tag immagine
-
-- Scegliere un tag di versione preciso o un digest immutabile.
-- **Mai** `:latest` né tag mobili.
-- Verificare le note di rilascio upstream per breaking change e migrazioni
-  di schema prima di applicare.
-- Se è richiesta una migrazione dati o una variabile d'ambiente nuova,
-  fermarsi e chiedere conferma all'operatore prima del deploy.
-
-```bash
-grep -nE '^\s*image:' "$COMPOSE"
-```
-
-## 3. Modifiche di configurazione
-
-- Ogni modifica deve preservare i vincoli di `AGENTS.md` sezioni 5–7:
-  `cap_drop: ["ALL"]`, `no-new-privileges:true`, `read_only: true`,
-  `user` non-root, `ipv4_address` + `ipv6_address` statici, nessun mount
-  di `docker.sock`.
-- Nuove porte interne: verificare che non siano già in uso
-  (`ss -6 -tulpn`, `ss -4 -tulpn`) e registrarle in `.ai/CONTEXT.md`.
-- Nuovi segreti: solo tramite `env_file` in `/etc/organic-server/secrets/`
-  (permessi `0600`, directory `0700`). Nessun valore in Git.
-
-## 4. Validare e committare la configurazione
-
-```bash
-docker compose -f "$COMPOSE" config        # exit code 0
-grep -nE 'docker\.sock|privileged:\s*true|network_mode:\s*host' "$COMPOSE"   # atteso: nessun output
-```
-
-Eseguire `./scripts/preflight.sh` (o i controlli equivalenti del RUNBOOK).
-
-Backup e commit Tier 2 prima di applicare:
-
-```bash
-TS="$(date -u +%Y%m%dT%H%M%SZ)"
-mkdir -p ".backups/${TS}/${STACK}"
-cp -a "stacks/${STACK}" ".backups/${TS}/"
-
-git add "stacks/${STACK}"
-git commit -m "chore(stacks): update ${STACK} configuration"
-```
-
-## 5. Applicare
-
-```bash
-docker compose -f "$COMPOSE" pull
-docker compose -f "$COMPOSE" up -d --remove-orphans
-docker compose -f "$COMPOSE" ps
-```
-
-Non usare `down`: interromperebbe il servizio senza necessità. Non toccare
-i volumi persistenti.
-
-## 6. Verificare healthcheck ed esposizione
-
-```bash
-for c in $(docker compose -f "$COMPOSE" ps -q); do
-  docker inspect --format \
-    '{{.Name}} state={{.State.Status}} health={{if .State.Health}}{{.State.Health.Status}}{{else}}missing{{end}}' \
-    "$c"
-done
-
-ss -4 -tulpn
-ss -6 -tulpn
-docker ps --format 'table {{.Names}}\t{{.Ports}}'
-```
-
-Attesi: `state=running`, `health=healthy`, nessuna nuova porta non autorizzata.
-Se lo stato è `starting`, attendere una sola volta 15–20 secondi e ripetere
-(massimo 2 letture totali).
-
-In caso di regressione funzionale, applicare anche una verifica del
-servizio reale (endpoint health, log applicativi) senza mai stampare
-segreti.
-
-## 7. Circuit Breaker e rollback
-
-- Massimo **2 tentativi consecutivi** per comando o servizio.
-- Al secondo fallimento: stop immediato, nessuna terza prova e nessun
-  workaround improvvisato.
-- Rollback secondo `.ai/RUNBOOK.md` sezione 4:
-
-```bash
-git log --oneline -n 20 -- "$COMPOSE"
-git checkout <commit-sano> -- "$COMPOSE"
-docker compose -f "$COMPOSE" config -q
-docker compose -f "$COMPOSE" up -d --remove-orphans
-docker compose -f "$COMPOSE" ps
-```
-
-- Vietati: `docker compose down -v`, `docker volume rm/prune`,
-  `git reset --hard`, `git clean -fd`, `git push --force`.
-- Scrivere l'errore esatto in `.ai/REPORT.md`, marcare il task `BLOCKED` in
-  `.ai/QUEUE.md` e terminare la sessione.
-
-## 8. Aggiornare lo stato e committare
-
-1. Aggiornare `.ai/CONTEXT.md` (versione immagine, eventuali indirizzi/porte
-   cambiati) con `./scripts/update-context.sh` o manualmente se lo script
-   non è disponibile.
-2. Appendere la sessione in `.ai/REPORT.md`: versione precedente/nuova,
-   comandi, esito healthcheck, anomalie.
-3. Aggiornare `.ai/QUEUE.md` (`DONE` / `BLOCKED`).
-4. Commit atomico:
-
-```bash
-git add stacks/${STACK} .ai/CONTEXT.md .ai/REPORT.md .ai/QUEUE.md
-git commit -m "chore(stacks): update ${STACK} to <version>"
-```
+**Deploy, healthcheck e rollback runtime sono eseguiti esclusivamente dalla pipeline sul branch protetto** (`scripts/deploy-changed-stacks.sh`); l'agente non esegue `docker compose pull/up/restart`, `systemctl`, rollback o modifiche di volumi. Per il rollback di configurazione l'operatore/CI usa il commit sano; `git revert` non ripristina migrazioni DB/volumi.
 
 ## Divieti specifici
 
-- Aggiornamenti a tag mobili o `latest`.
-- Modifiche a `nftables`, `/etc/docker/daemon.json`, interfacce o
-  `systemd-networkd` (Tier 3).
-- Riavvio del daemon Docker o della rete di management.
-- Qualunque operazione che cancelli volumi o dati persistenti.
+- Tag mobili/`latest`, modifiche a `nftables`, daemon Docker, SSH, interfacce, kernel, permessi (Tier 3).
+- Riavvio diretto di container/servizi o deploy fuori dalla pipeline.
+- Qualsiasi operazione che cancelli volumi o dati persistenti; modifiche a file protetti.
