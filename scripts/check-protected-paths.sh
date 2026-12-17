@@ -166,6 +166,9 @@ fi
 # Un run agente deve comunque restare confinato a stacks/: i file fuori
 # perimetro vengono segnalati come violazione di blast radius.
 out_of_scope="$(printf '%s\n' "$changed_list" | grep -vE '^stacks/' || true)"
+if [ "$HEAD_BRANCH" = "$ONBOARDING_BRANCH" ]; then
+  out_of_scope="$(printf '%s\n' "$out_of_scope" | grep -vE '^\.ai/(CONTEXT|NETWORK)\.md$' || true)"
+fi
 if [ -n "$out_of_scope" ]; then
   echo "BLAST-RADIUS-VIOLATION: attore agente limitato a stacks/, file fuori perimetro:" >&2
   printf '%s\n' "$out_of_scope" | sed 's/^/  /' >&2
