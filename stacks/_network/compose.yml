@@ -10,9 +10,11 @@
 #   - `edge` è una rete IPv6-only ROUTED: ogni servizio è raggiungibile
 #     direttamente tramite il proprio indirizzo IPv6 statico (nessun reverse
 #     proxy obbligatorio, nessun mapping ports: necessario). L'host Docker
-#     agisce da router di transito (net.ipv6.conf.all.forwarding=1 lato host)
-#     e il router upstream (es. OPNsense) applica ACL/firewall e rotta
-#     statica verso la subnet edge.
+#     agisce SOLO da router di transito (net.ipv6.conf.all.forwarding=1 lato
+#     host), senza firewall/ACL/DOCKER-USER host-side: TUTTO il filtraggio
+#     ingress/egress è delegato al firewall del router upstream (es.
+#     OPNsense, rotta statica verso la subnet edge e regole Pass/Block
+#     gestite dall'operatore).
 #   - `internal` resta isolata (`internal: true`): database/servizi interni
 #     non sono raggiungibili né dall'esterno né in uscita.
 #   - Nessun NAT66/masquerade IPv6 e nessun NAT IPv4.
@@ -55,7 +57,8 @@ networks:
     driver_opts:
       com.docker.network.bridge.name: "br-edge"
       # IPv6 routed: forward instradato verso/da upstream (host come router di
-      # transito), nessun NAT66/masquerade. L'ACL è delegata al router upstream.
+      # transito), nessun NAT66/masquerade e nessun filtro host: il firewall
+      # è delegato interamente al router upstream.
       com.docker.network.bridge.gateway_mode_ipv6: "routed"
       com.docker.network.bridge.enable_ip_masquerade: "false"
 

@@ -20,8 +20,8 @@
 Usa `scripts/collect-snapshot.sh --stdout` (output delimitato `UNTRUSTED RUNTIME DATA`, troncato/sanitizzato) e ispezione non distruttiva:
 
 - Debian/kernel/Docker: `cat /etc/os-release`, `uname -r`, `docker version`, `docker compose version`;
-- rete: `ip -6 a`, `ip -6 r`, `ss -6 -tulpn`, `ip -4 a`, `ss -4 -tulpn`, `docker network inspect edge internal` (su edge atteso `gateway_mode_ipv6=routed`), `sysctl net.ipv6.conf.all.forwarding`, `nft list ruleset`, `ip6tables-nft -S DOCKER-USER`;
-- architettura routed: annota gateway IPv6 dell'host Docker, subnet edge, rotta statica/regola Pass/`AllowedIPs` WireGuard da configurare su OPNsense per il riepilogo (non modificare router/firewall/sysctl);
+- rete: `ip -6 a`, `ip -6 r`, `ss -6 -tulpn`, `ip -4 a`, `ss -4 -tulpn`, `docker network inspect edge internal` (su edge atteso `gateway_mode_ipv6=routed`), `sysctl net.ipv6.conf.all.forwarding`, `nft list ruleset` (verificare assenza di regole host custom che filtrino edge);
+- architettura routed: annota gateway IPv6 dell'host Docker, subnet edge, rotta statica/regole firewall/`AllowedIPs` WireGuard da configurare su OPNsense per il riepilogo (non modificare router/firewall/sysctl). L'host Debian non deve avere firewall/ACL/DOCKER-USER custom: tutto il filtraggio ingress/egress è sul router;
 - dipendenze IPv4-only: endpoint/servizi che richiedono IPv4 → annotali come **proposta** di eccezione `dual-stack` (`egress-only` o `ingress-and-egress` con motivazione), senza modificare `network-policy.yml`;
 - workload: `docker ps -a`, `docker compose ls`, stack esistenti in `stacks/`, volumi e percorsi di backup;
 - systemd: `systemctl list-timers --all`, `systemctl status docker`;

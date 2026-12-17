@@ -11,16 +11,19 @@
 #   ipv6-only   stato implicito obbligatorio, senza NAT IPv4/IPv6
 #   dual-stack  consentito SOLO per i servizi elencati in exceptions
 #
-# Architettura rete edge (routed, firewall upstream):
+# Architettura rete edge (routed, firewall SOLO sul router upstream):
 #   - edge è IPv6-only routed: ogni servizio è raggiungibile direttamente
 #     tramite indirizzo IPv6 statico; nessun reverse proxy obbligatorio.
-#   - Host Docker = router di transito: net.ipv6.conf.all.forwarding=1
-#     persistente sull'host Debian; nessun NAT66/masquerade IPv6.
-#   - ACL/filtraggio di ingresso: delegati al router upstream (es. OPNsense)
-#     con rotta statica per la subnet edge verso l'IPv6 dell'host Docker e
-#     regola Pass limitata alle sorgenti autorizzate (es. WireGuard/LAN).
+#   - Host Docker = router di transito SENZA firewall/ACL host-side:
+#     net.ipv6.conf.all.forwarding=1 persistente sull'host Debian, nessun
+#     nftables/DOCKER-USER custom, nessun NAT66/masquerade IPv6.
+#   - TUTTO il filtraggio ingress/egress è delegato al firewall del router
+#     upstream (es. OPNsense): rotta statica per la subnet edge verso
+#     l'IPv6 dell'host Docker, regole Pass/Block gestite dall'operatore
+#     (qualsiasi flusso consentito dal router passa senza blocchi host),
+#     WireGuard AllowedIPs con la subnet edge.
 #   - La rete internal resta isolata (internal: true): nessuna esposizione
-#     né forward verso l'esterno per database/servizi interni.
+#     né forward/egress verso l'esterno per database/servizi interni.
 #
 # Campi di una eccezione:
 #   service:       nome del servizio Compose (services.<name>)
@@ -38,7 +41,9 @@ default_stack: ipv6-only
 edge:
   gateway_mode_ipv6: routed
   nat: none
+  host_firewalling: none
   ingress_filtering: upstream-router
+  egress_filtering: upstream-router
 
 # Solo l'operatore umano può aggiungere/modificare eccezioni (protetto via CODEOWNERS e CI)
 exceptions: []

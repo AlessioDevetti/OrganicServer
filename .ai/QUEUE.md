@@ -33,5 +33,5 @@
 - **Descrizione:** Passare da agente che applica in produzione a GitOps con branch ai/*, PR/MR, CI validate/deploy su main, policy di rete IPv6-only con dual-stack opt-in in network-policy.yml, script deterministici, unit systemd hardened e separazione normativo/runtime.
 - **Criteri di verifica:** nessun permesso operativo residuo all'agente su docker.sock/deploy; check-protected-paths blocca modifiche a file protetti su ai/*; check-network-policy legge la policy da main e rifiuta IPv4 senza eccezione valida; script con set -euo pipefail ed eseguibili; compose validi e senza segreti/IP reali.
 - **Approvato da:** Operatore — richiesta di sessione (refactoring architetturale).
-- **Note / rischi:** le protezioni lato piattaforma Git (branch protection, CODEOWNERS, runner, segreti) e l'applicazione host (utenti, permessi, systemd, nftables) richiedono azioni manuali elencate in `docs/manual-setup-checklist.md`.
+- **Note / rischi:** le protezioni lato piattaforma Git (branch protection, CODEOWNERS, runner, segreti) e l'applicazione host (utenti, permessi, systemd, forwarding IPv6, firewall sul router) richiedono azioni manuali elencate in `docs/manual-setup-checklist.md`.
 ```

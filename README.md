@@ -2,6 +2,10 @@
 
 **OrganicServer** è un **template pubblico Debian** per gestire un server in modo **dichiarativo, offline-first e sicuro**: un agente AI propone modifiche su branch locali `ai/*`, l'operatore umano revisiona e approva il merge su `main` locale, e l'applicazione avviene con script deterministici. Non richiede GitHub Actions, runner remoti o Internet: il repository clonato sulla VM Debian è la *single source of truth*. La connettività è **IPv6-only di default senza NAT**; il dual-stack è solo opt-in approvato dall'umano in `network-policy.yml`.
 
+> [!WARNING]
+> **NESSUN FIREWALL SULL'HOST DEBIAN — FILTRAGGIO DELEGATO AL ROUTER.**
+> La rete `edge` è IPv6-only **routed** e l'host Debian fa **solo forwarding** (`net.ipv6.conf.all.forwarding=1`): **non** applica nftables, catene `DOCKER-USER` o ACL host-side. Tutto il filtraggio **in ingresso e in uscita** è delegato esclusivamente al **firewall del router upstream** (es. OPNsense): prima di esporre servizi configurare sul router la rotta statica per la subnet `edge` verso l'IPv6 dell'host Docker, le regole Pass/Block desiderate (ingress/egress) e, se usato, WireGuard con `AllowedIPs` che includa la subnet `edge`; nessun NAT66. In assenza di firewall/router configurato, i servizi su `edge` sono raggiungibili direttamente via IPv6 secondo il routing di rete. La rete `internal` resta isolata da Docker (`internal: true`). Dettagli: `docs/network-ipv6-only.md` e `docs/manual-setup-checklist.md`.
+
 > **Target supportato esclusivamente Debian** (Debian 12 bookworm / 13 trixie, amd64/arm64): `systemd`, `apt`/`dpkg`, `nftables`/`iptables-nft`, utenti/permessi POSIX, `util-linux` (`flock`, `timeout`), `bash` ≥ 5, GNU coreutils/sed/grep/awk, `git`, `curl`. Nessuna astrazione multi-distro.
 > Docker Engine ≥ 27.0 e Compose v2 con supporto `enable_ipv4: false`; `python3` + `python3-yaml` e `perl` (`JSON::PP`) per il parser strutturato; `shellcheck`/`systemd-analyze`/`gitleaks` dove disponibili.
 > Package utili su Debian: `apt-get install -y python3-yaml libjson-pp-perl shellcheck`.
@@ -71,7 +75,7 @@ Chi vuole una piattaforma GitOps self-hosted/privata (Gitea, Forgejo, GitLab, Gi
 
 - **Offline-first:** il repo locale è la source of truth; l'agente non esegue `git push` su remote pubblici, non scrive su `main` e non applica deploy.
 - **GitOps con guardrail deterministici:** proposte su `ai/*`; l'agente non scrive mai in produzione. Validazione con `check-protected-paths.sh`, `check-network-policy.sh`, `validate-static.sh`; deploy solo dall'operatore/pipeline su `main` con `deploy-changed-stacks.sh`.
-- **IPv6-only default, edge routed, dual-stack opt-in:** `network-policy.yml` su `main` (`default_stack: ipv6-only`, `edge.gateway_mode_ipv6: routed`, nessun NAT). La rete `edge` è routed: i servizi sono raggiungibili direttamente al proprio IPv6 statico tramite l'host Debian router (`net.ipv6.conf.all.forwarding=1`) e la rotta/ACL sul router upstream (OPNsense/WireGuard), **senza reverse proxy obbligatorio né `ports:`**; `internal` resta isolata. Dual-stack solo per servizio con eccezione approvata (`egress-only` / `ingress-and-egress`, `review_after`). Bypass host vietati: `network_mode`/`pid`/`ipc`/`uts: host`, `privileged: true`, `cap_add` larghi, bind-mount critici.
+- **IPv6-only default, edge routed, firewall solo sul router, dual-stack opt-in:** `network-policy.yml` su `main` (`default_stack: ipv6-only`, `edge.gateway_mode_ipv6: routed`, `host_firewalling: none`, nessun NAT). La rete `edge` è routed: i servizi sono raggiungibili direttamente al proprio IPv6 statico tramite l'host Debian router (`net.ipv6.conf.all.forwarding=1`) e la rotta/regole sul router upstream (OPNsense/WireGuard), **senza reverse proxy obbligatorio né `ports:`**; **nessun filtro nftables/DOCKER-USER sull'host** (tutto il filtraggio ingress/egress è sul router); `internal` resta isolata. Dual-stack solo per servizio con eccezione approvata (`egress-only` / `ingress-and-egress`, `review_after`). Bypass host vietati: `network_mode`/`pid`/`ipc`/`uts: host`, `privileged: true`, `cap_add` larghi, bind-mount critici.
 - **Least privilege:** l'agente non accede a `docker.sock` in scrittura, non è nel gruppo `docker`, niente `sudo` ampio/Tier 3. Snapshot Docker via wrapper allowlistato, `docker-socket-proxy` read-only o Docker rootless.
 - **Separazione normativo/runtime:** file normativi `root`-owned `0644`/read-only (`.ai/`, `scripts/`, `network-policy.yml`, `AGENTS.md`, `config/`, `infra/`, `examples/ci/`); output runtime in `$ORGANIC_RUNTIME_DIR` (`/var/lib/organic-server/runtime`, locale `runtime/`), **dati non fidati** delimitati/troncati e ignorati da Git.
 - **Anti prompt-injection e no self-grading:** log/issue/snapshot/report racchiusi in `=== BEGIN UNTRUSTED RUNTIME DATA ===` e mai interpretati come istruzioni; `OK`/`FAIL` solo da exit code, `git diff --stat`, healthcheck/CI.
@@ -100,7 +104,7 @@ OrganicServer/
 ├── scripts/                      # NORMATIVO read-only: script deterministici (no LLM)
 │   └── lib/network_policy_analyzer.pl # Analyzer JSON per parser strutturato (PyYAML/yq)
 ├── stacks/                       # Docker Compose IPv6-only (rete _network, _template, whoami)
-├── config/                       # Template Tier 3 non auto-applicati (daemon Docker, nftables)
+├── config/                       # Template Tier 3 (daemon Docker; nftables host volutamente vuoto/disabilitato)
 ├── infra/systemd/                # Unit systemd hardened 06:00 + alerting deterministico
 ├── docs/                         # Checklist locale/opzionale, rete IPv6-only, audit/restore runbook
 ├── runtime/                      # Solo README versionato; dati runtime ignorati da Git
@@ -114,7 +118,7 @@ OrganicServer/
 | :--- | :--- | :--- |
 | **Tier 1** | Agente (autonomo) | Snapshot/ispezione read-only tramite script/wrapper; scrittura solo in `$ORGANIC_RUNTIME_DIR` e worktree agente per branch `ai/*`. |
 | **Tier 2** | Agente + approvazione umana | Proposta di modifiche in `stacks/` (onboarding: bozze `.ai/CONTEXT.md`/`.ai/NETWORK.md` + stack) su branch `ai/*`; l'umano valida con gli script, fa merge su `main` locale e applica col deploy. |
-| **Tier 3** | Solo operatore umano | SSH, firewall (`nftables`/`DOCKER-USER`), interfacce/rete host, daemon Docker, kernel, partizioni/filesystem/fstab, privilegi, chiavi/certificati, volumi persistenti, `scripts/`, `network-policy.yml`, `AGENTS.md`, `infra/`, `config/`, `examples/ci/`. |
+| **Tier 3** | Solo operatore umano | SSH, firewall del router upstream (OPNsense/WireGuard), interfacce/rete host, forwarding IPv6/sysctl, daemon Docker, kernel, partizioni/filesystem/fstab, privilegi, chiavi/certificati, volumi persistenti, `scripts/`, `network-policy.yml`, `AGENTS.md`, `infra/`, `config/`, `examples/ci/`. |
 
 ## Script deterministici e documentazione
 
@@ -132,7 +136,7 @@ OrganicServer/
 | `scripts/prune-runtime.sh` | Retention/rotazione output runtime (14 giorni, max 30 file/dir). |
 | `scripts/preflight.sh` / `update-context.sh` | Pre-flight read-only; contesto runtime in `$ORGANIC_RUNTIME_DIR` (mai in `.ai/`). |
 | `docs/manual-setup-checklist.md` | Sezione A installazione locale/offline obbligatoria; Sezione B integrazione Git remota opzionale. |
-| `docs/network-ipv6-only.md` | Rete IPv6-only, `daemon.json` e verifica live IPv4, firewall Debian/DOCKER-USER, NAT64/DNS64. |
+| `docs/network-ipv6-only.md` | Rete IPv6-only routed, `daemon.json` e verifica live IPv4, forwarding host e firewall solo sul router upstream, NAT64/DNS64. |
 | `docs/audit-restore-runbook.md` | Audit trail journald, test ripristino reale, dead man's switch esterno. |
 | `examples/ci/` | Template opzionali GitHub Actions/Gitea/Forgejo/GitLab e guida. |
 | Segreti | `/etc/organic-server/secrets/` (`0700`/`0600`), `.env` ignorato, SOPS+age (chiave fuori repo) o secret manager CI protetto. |

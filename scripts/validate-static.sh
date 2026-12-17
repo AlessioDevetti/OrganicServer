@@ -391,7 +391,7 @@ else
   pass "nessun CODEOWNERS/PULL_REQUEST_TEMPLATE attivo in .github/"
 fi
 
-echo "== 12. Coerenza rete edge routed (IPv6-only, no NAT, no reverse proxy obbligatorio) =="
+echo "== 12. Coerenza rete edge routed (IPv6-only, no NAT, no firewall host, no reverse proxy obbligatorio) =="
 if [ -f stacks/_network/compose.yml ] && grep -Eq 'gateway_mode_ipv6:[[:space:]]*"?routed"?' stacks/_network/compose.yml; then
   pass "stacks/_network/compose.yml: edge gateway_mode_ipv6 routed"
 else
@@ -401,6 +401,12 @@ if [ -f network-policy.yml ] && grep -Eq '^[[:space:]]*gateway_mode_ipv6:[[:spac
   pass "network-policy.yml: policy edge routed con filtraggio upstream"
 else
   fail "network-policy.yml: manca edge.gateway_mode_ipv6: routed"
+fi
+if [ -f config/nftables/organic-docker.nft.example ] \
+   && grep -Ev '^[[:space:]]*(#|$)' config/nftables/organic-docker.nft.example | grep -Eq '(^|[[:space:]])(table|chain|flush|drop|accept)([[:space:]]|$)'; then
+  fail "config/nftables/organic-docker.nft.example contiene regole host attive: il firewall è delegato al router"
+else
+  pass "nessun firewall/ACL nftables o DOCKER-USER host attivo (firewall delegato al router)"
 fi
 
 echo
