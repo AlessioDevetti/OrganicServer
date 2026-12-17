@@ -1,0 +1,20 @@
+log:
+  level: info
+runner:
+  file: /.runner/.runner
+  capacity: {{ gitops_runner_capacity | int }}
+  timeout: 3h
+  fetch_timeout: 5s
+  fetch_interval: 2s
+  labels:
+{% for label in gitops_runner_labels %}
+    - {{ label }}
+{% endfor %}
+cache:
+  enabled: false
+container:
+  network: ""
+  privileged: false
+  workdir_parent: /workspace
+  valid_volumes: []
+  docker_host: "-"

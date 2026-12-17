@@ -1,0 +1,7 @@
+---
+# Override opzionali per host (copiare in inventory/host_vars/organic-server.yml,
+# ignorato da Git). Non inserire segreti in chiaro: usare Ansible Vault o CI.
+organic_repo_root: /opt/organic-server
+# Esempio per esporre Gitea/act_runner solo in installazioni greenfield:
+# gitops_runner_enabled: true
+# gitea_enabled: false

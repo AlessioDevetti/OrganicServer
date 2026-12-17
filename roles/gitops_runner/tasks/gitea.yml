@@ -1,0 +1,43 @@
+---
+# ATTENZIONE: opt-in esplicito, Tier 3, mai nel deploy automatico. Se Gitea e
+# il runner condividono lo stesso host, un guasto/restart del runner o Docker
+# può creare dipendenza circolare con la forge che deve solo approvare/avviare
+# la pipeline: preferire Gitea esterno o accettare il rischio documentato.
+- name: Directory Gitea opt-in
+  ansible.builtin.file:
+    path: "{{ gitea_data_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+
+- name: Directory dati persistente Gitea opt-in
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "1000"
+    group: "1000"
+    mode: "0750"
+  loop:
+    - "{{ gitea_data_dir }}/data"
+    - "{{ gitea_data_dir }}/config"
+
+- name: Template Compose Gitea opt-in (IPv6-first, SSH dedicata)
+  ansible.builtin.template:
+    src: gitea-compose.yml.j2
+    dest: "{{ gitea_data_dir }}/compose.yml"
+    owner: root
+    group: root
+    mode: "0640"
+    validate: "/usr/bin/python3 -c 'import sys,yaml; yaml.safe_load(open(sys.argv[1]))' %s"
+
+- name: Avvia/aggiorna Gitea opt-in
+  community.docker.docker_compose_v2:
+    project_src: "{{ gitea_data_dir }}"
+    files:
+      - compose.yml
+    state: present
+    pull: policy
+    remove_orphans: true
+    remove_volumes: false
+    wait: false

@@ -1,0 +1,13 @@
+---
+docker_stack_repo_root: "{{ organic_repo_root | default(playbook_dir ~ '/..') }}"
+docker_stack_state_dir: "{{ organic_compose_dir | default('/var/lib/organic-server/compose') }}"
+docker_stack_env_file: "{{ docker_stack_state_dir }}/organic-compose.env"
+docker_stack_stacks: "{{ organic_stacks | default([]) }}"
+docker_stack_absent_effective: "{{ organic_stacks_absent | default([]) }}"
+docker_stack_pull: policy
+docker_stack_health_timeout: "{{ organic_stack_health_timeout | default(90) }}"
+docker_stack_wait: true
+docker_stack_edge_subnet: "{{ docker_edge_subnet | default('2001:db8:20::/64') }}"
+docker_stack_edge_gateway: "{{ docker_edge_gateway | default('2001:db8:20::1') }}"
+docker_stack_internal_subnet: "{{ docker_internal_subnet | default('2001:db8:30::/64') }}"
+docker_stack_internal_gateway: "{{ docker_internal_gateway | default('2001:db8:30::1') }}"

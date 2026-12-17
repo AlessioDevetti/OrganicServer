@@ -1,0 +1,291 @@
+---
+- name: Run agente AI 06:00 confinato (proposte ai/*, heartbeat, LLM 75)
+  hosts: localhost
+  connection: local
+  become: false
+  gather_facts: true
+  vars_files:
+    - ../inventory/group_vars/all/agent.yml
+    - ../inventory/group_vars/all/main.yml
+  vars:
+    agent_run_repo_root: "{{ playbook_dir | dirname }}"
+    agent_run_runtime_dir: "{{ organic_runtime_dir }}"
+    agent_run_workdir: "{{ organic_workdir }}"
+    agent_llm_counter_file: "{{ organic_runtime_dir }}/llm-unavailable.count"
+  tasks:
+    - name: Aggiorna heartbeat ultima invocazione UTC
+      ansible.builtin.copy:
+        dest: "{{ agent_run_runtime_dir }}/last-invocation-utc"
+        owner: "{{ organic_agent_user }}"
+        group: "{{ organic_agent_user }}"
+        mode: "0600"
+        content: "{{ lookup('pipe', 'date -u +%Y-%m-%dT%H:%M:%SZ') }}\n"
+
+    - name: Verifica worktree agente esiste ed e' Git
+      ansible.builtin.stat:
+        path: "{{ agent_run_workdir }}/.git"
+      register: agent_workdir_git
+    - name: Assert worktree agente Git presente
+      ansible.builtin.assert:
+        that:
+          - agent_workdir_git.stat.exists
+        fail_msg: "workdir agente assente o non Git: {{ agent_run_workdir }}"
+
+    - name: Working tree agente pulito
+      ansible.builtin.command:
+        argv: [git, -C, "{{ agent_run_workdir }}", status, --porcelain, --untracked-files=all]
+      register: agent_git_status
+      changed_when: false
+      check_mode: false
+    - name: Assert working tree agente pulito
+      ansible.builtin.assert:
+        that:
+          - agent_git_status.stdout | trim == ''
+        fail_msg: "workdir agente non pulito: {{ agent_run_workdir }}"
+
+    - name: Pre-check spazio disco
+      ansible.builtin.command:
+        argv: [df, -Pk, "{{ item }}"]
+      loop:
+        - /
+        - /var/lib/docker
+      register: agent_disk
+      changed_when: false
+      failed_when: false
+      check_mode: false
+    - name: Assert spazio disco sufficiente
+      ansible.builtin.assert:
+        that:
+          - (item.stdout_lines[1].split()[3] | int) >= (organic_min_free_mb | int) * 1024
+          - (item.stdout_lines[1].split()[4] | replace('%', '') | int) < (organic_max_disk_used_pct | int)
+        fail_msg: "Spazio disco insufficiente o oltre soglia"
+      loop: "{{ agent_disk.results | selectattr('rc', 'equalto', 0) | list }}"
+
+    - name: Pre-check processi apt/dpkg attivi
+      ansible.builtin.command:
+        argv: [pgrep, -x, "{{ item }}"]
+      loop: [apt, apt-get, dpkg]
+      register: agent_apt_proc
+      changed_when: false
+      failed_when: false
+      check_mode: false
+    - name: Assert nessun processo apt/dpkg in corso
+      ansible.builtin.assert:
+        that:
+          - item.rc != 0
+        fail_msg: "Processo apt/dpkg in esecuzione: {{ item.item }}"
+      loop: "{{ agent_apt_proc.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Pre-check default route IPv6
+      ansible.builtin.command:
+        argv: [ip, -6, route, show, default]
+      register: agent_ipv6_route
+      changed_when: false
+      check_mode: false
+    - name: Assert default route IPv6 presente
+      ansible.builtin.assert:
+        that:
+          - agent_ipv6_route.stdout | trim | length > 0
+        fail_msg: "Nessuna default route IPv6: run interrotto"
+
+    - name: Pre-check risoluzione DNS AAAA
+      ansible.builtin.command:
+        argv: [getent, ahostsv6, example.com]
+      register: agent_dns_aaaa
+      changed_when: false
+      failed_when: false
+      check_mode: false
+    - name: Assert risoluzione AAAA funzionante
+      ansible.builtin.assert:
+        that:
+          - agent_dns_aaaa.rc == 0
+        fail_msg: "Risoluzione DNS AAAA fallita"
+
+    - name: Pre-check ping IPv6 host opzionale
+      ansible.builtin.command:
+        argv: [ping, -6, -c, "1", -W, "2", "{{ organic_ipv6_probe_host }}"]
+      register: agent_ipv6_ping
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: organic_ipv6_probe_host | default('') | length > 0
+    - name: Assert ping IPv6 opzionale
+      ansible.builtin.assert:
+        that:
+          - agent_ipv6_ping.rc == 0
+        fail_msg: "ping IPv6 verso IPV6_PROBE_HOST fallito"
+      when: organic_ipv6_probe_host | default('') | length > 0
+
+    - name: Retention runtime pre-run
+      ansible.builtin.include_role:
+        name: maintenance
+        vars:
+          maintenance_manage_owner: false
+
+    - name: Snapshot read-only pre-run
+      ansible.builtin.include_role:
+        name: agent_runtime
+        tasks_from: snapshot.yml
+
+    - name: Ambiente runtime per processo agente
+      ansible.builtin.set_fact:
+        agent_runtime_env:
+          ORGANIC_RUNTIME_DIR: "{{ agent_run_runtime_dir }}"
+          ORGANIC_SNAPSHOT_FILE: "{{ agent_run_runtime_dir }}/snapshots/snapshot-{{ organic_snapshot_ts }}.txt"
+          ORGANIC_AI_CONTEXT_EXCLUDES: ".ai/REPORT.md,.ai/prompts/onboarding.md"
+          ORGANIC_MAX_ITERATIONS: "{{ organic_max_iterations }}"
+          ORGANIC_MAX_CHANGED_FILES: "{{ organic_max_changed_files }}"
+          ORGANIC_MAX_STACKS: "{{ organic_max_stacks }}"
+
+    - name: Esegui agente confinato con timeout e SIGTERM
+      ansible.builtin.command:
+        argv:
+          - timeout
+          - "--signal=TERM"
+          - "--kill-after=30"
+          - "{{ organic_agent_timeout | int }}"
+          - bash
+          - -c
+          - "{{ organic_agent_cmd }}"
+        chdir: "{{ agent_run_workdir }}"
+      environment: "{{ agent_runtime_env }}"
+      register: agent_cmd_result
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Leggi contatore LLM non disponibile
+      ansible.builtin.slurp:
+        src: "{{ agent_llm_counter_file }}"
+      register: agent_llm_counter_raw
+      failed_when: false
+
+    - name: Calcola contatore LLM precedente
+      ansible.builtin.set_fact:
+        agent_llm_count_prev: >-
+          {{ ((agent_llm_counter_raw.content | default('') | b64decode | trim) | int)
+             if ((agent_llm_counter_raw.content | default('') | b64decode | trim) is match('^[0-9]+$'))
+             else 0 }}
+
+    - name: Gestione LLM non disponibile / rate limit (exit 75 o 429)
+      when: agent_cmd_result.rc in [75, 429]
+      block:
+        - name: Incrementa contatore LLM
+          ansible.builtin.set_fact:
+            agent_llm_count_next: "{{ (agent_llm_count_prev | int) + 1 }}"
+
+        - name: Persisti contatore LLM
+          ansible.builtin.copy:
+            dest: "{{ agent_llm_counter_file }}"
+            mode: "0600"
+            content: "{{ agent_llm_count_next }}\n"
+
+        - name: Log degradato sotto soglia
+          ansible.builtin.debug:
+            msg: "LLM non disponibile (exit {{ agent_cmd_result.rc }}): run degradato {{ agent_llm_count_next }}/{{ organic_llm_alert_threshold }}"
+          when: (agent_llm_count_next | int) < (organic_llm_alert_threshold | int)
+
+        - name: Termina run degradato senza alert (sotto soglia)
+          ansible.builtin.meta: end_play
+          when: (agent_llm_count_next | int) < (organic_llm_alert_threshold | int)
+
+        - name: Fallisci oltre soglia LLM (notifica Gitea/heartbeat esterno)
+          ansible.builtin.fail:
+            msg: >-
+              LLM non disponibile/rate limit per {{ agent_llm_count_next }} run
+              consecutivi (soglia {{ organic_llm_alert_threshold }}); unit
+              organic-agent.service failed.
+
+    - name: Timeout agente
+      ansible.builtin.fail:
+        msg: "Agente terminato per timeout ({{ organic_agent_timeout }}s)"
+      when: agent_cmd_result.rc == 124
+
+    - name: Errore agente diverso da LLM/timeout
+      ansible.builtin.fail:
+        msg: "Agente terminato con exit {{ agent_cmd_result.rc }}"
+      when:
+        - agent_cmd_result.rc != 0
+        - agent_cmd_result.rc not in [75, 429, 124]
+
+    - name: Post-check blast radius branch ai/*
+      when: agent_cmd_result.rc == 0
+      block:
+        - name: Branch corrente worktree agente
+          ansible.builtin.command:
+            argv: [git, -C, "{{ agent_run_workdir }}", branch, --show-current]
+          register: agent_branch_out
+          changed_when: false
+          check_mode: false
+
+        - name: Verifica ref base main local
+          ansible.builtin.command:
+            argv: [git, -C, "{{ agent_run_workdir }}", rev-parse, --verify, main]
+          register: agent_base_main
+          changed_when: false
+          failed_when: false
+          check_mode: false
+          when: agent_branch_out.stdout is match('^ai/')
+
+        - name: Verifica ref base origin/main
+          ansible.builtin.command:
+            argv: [git, -C, "{{ agent_run_workdir }}", rev-parse, --verify, origin/main]
+          register: agent_base_origin
+          changed_when: false
+          failed_when: false
+          check_mode: false
+          when:
+            - agent_branch_out.stdout is match('^ai/')
+            - (agent_base_main.rc | default(1)) != 0
+
+        - name: Diff cambiamenti branch agente
+          ansible.builtin.command:
+            argv:
+              - git
+              - -C
+              - "{{ agent_run_workdir }}"
+              - diff
+              - --name-only
+              - "{{ 'main' if (agent_base_main.rc | default(1)) == 0 else 'origin/main' }}...HEAD"
+          register: agent_diff_out
+          changed_when: false
+          check_mode: false
+          when: agent_branch_out.stdout is match('^ai/')
+
+        - name: Calcola e verifica blast radius locale
+          ansible.builtin.assert:
+            that:
+              - (agent_diff_out.stdout_lines | length) <= (organic_max_changed_files | int)
+              - ((agent_diff_out.stdout_lines | select('match', '^stacks/[^/_][^/]*/') | map('regex_replace', '^stacks/([^/]+)/.*$', '\\1') | unique | list | length) <= (organic_max_stacks | int))
+            fail_msg: "Blast radius locale superato (max {{ organic_max_changed_files }} file / {{ organic_max_stacks }} stack)"
+          when: agent_branch_out.stdout is match('^ai/')
+
+    - name: Azzera contatore LLM al primo run OK
+      ansible.builtin.copy:
+        dest: "{{ agent_llm_counter_file }}"
+        mode: "0600"
+        content: "0\n"
+      when: agent_cmd_result.rc == 0
+
+    - name: Aggiorna heartbeat ultimo successo UTC
+      ansible.builtin.copy:
+        dest: "{{ agent_run_runtime_dir }}/last-success-utc"
+        owner: "{{ organic_agent_user }}"
+        group: "{{ organic_agent_user }}"
+        mode: "0600"
+        content: "{{ lookup('pipe', 'date -u +%Y-%m-%dT%H:%M:%SZ') }}\n"
+      when: agent_cmd_result.rc == 0
+
+    - name: Retention runtime post-run
+      ansible.builtin.include_role:
+        name: maintenance
+        vars:
+          maintenance_manage_owner: false
+      when: agent_cmd_result.rc == 0
+
+    - name: Run agente completato
+      ansible.builtin.debug:
+        msg: "Run agente completato; heartbeat e contatore aggiornati"
+      when: agent_cmd_result.rc == 0

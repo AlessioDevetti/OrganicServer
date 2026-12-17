@@ -1,0 +1,118 @@
+---
+- name: Verifica prerequisiti base_host
+  ansible.builtin.assert:
+    that:
+      - organic_agent_user | length > 0
+      - organic_deploy_user | length > 0
+      - organic_agent_user != organic_deploy_user
+      - organic_ssh_port | int > 0
+      - organic_ssh_port | int < 65536
+    fail_msg: "Utenti separati e porta SSH valida sono obbligatori"
+
+- name: Installazione pacchetti minimi Debian
+  ansible.builtin.apt:
+    name: "{{ organic_base_packages }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Gruppi dedicati agente e deploy
+  ansible.builtin.group:
+    name: "{{ item }}"
+    system: true
+    state: present
+  loop:
+    - "{{ organic_agent_user }}"
+    - "{{ organic_deploy_user }}"
+
+- name: Utente agente senza privilegi (niente Docker, niente sudo)
+  ansible.builtin.user:
+    name: "{{ organic_agent_user }}"
+    group: "{{ organic_agent_user }}"
+    system: true
+    create_home: false
+    home: /var/lib/organic-server
+    shell: /usr/sbin/nologin
+    state: present
+
+- name: Utente deploy/runner separato (Docker/sudo solo per la pipeline)
+  ansible.builtin.user:
+    name: "{{ organic_deploy_user }}"
+    group: "{{ organic_deploy_user }}"
+    system: false
+    create_home: true
+    home: "/var/lib/organic-server/{{ organic_deploy_user }}"
+    shell: /bin/bash
+    state: present
+
+- name: Directory base e runtime a permessi ristretti
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: /opt/organic-server, owner: root, group: root, mode: "0755" }
+    - { path: /var/lib/organic-server, owner: root, group: root, mode: "0755" }
+    - { path: /var/lib/organic-server/runtime, owner: "{{ organic_agent_user }}", group: "{{ organic_agent_user }}", mode: "0700" }
+    - { path: /var/lib/organic-server/runtime/snapshots, owner: "{{ organic_agent_user }}", group: "{{ organic_agent_user }}", mode: "0700" }
+    - { path: /var/lib/organic-server/runtime/reports, owner: "{{ organic_agent_user }}", group: "{{ organic_agent_user }}", mode: "0700" }
+    - { path: /var/lib/organic-server/runtime/drafts, owner: "{{ organic_agent_user }}", group: "{{ organic_agent_user }}", mode: "0700" }
+    - { path: /var/lib/organic-server/agent-work, owner: "{{ organic_agent_user }}", group: "{{ organic_agent_user }}", mode: "0700" }
+    - { path: /var/lib/organic-server/compose, owner: root, group: root, mode: "0755" }
+    - { path: "/var/lib/organic-server/{{ organic_deploy_user }}", owner: "{{ organic_deploy_user }}", group: "{{ organic_deploy_user }}", mode: "0700" }
+
+- name: Sudoers limitato all'utente deploy/runner
+  ansible.builtin.template:
+    src: sudoers-deploy.j2
+    dest: "/etc/sudoers.d/90-organic-{{ organic_deploy_user }}"
+    owner: root
+    group: root
+    mode: "0440"
+    validate: "/usr/sbin/visudo -cf %s"
+  when: organic_deploy_sudo_nopasswd | default(true)
+
+- name: Directory drop-in SSH
+  ansible.builtin.file:
+    path: /etc/ssh/sshd_config.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Drop-in hardening SSH
+  ansible.builtin.template:
+    src: sshd-hardening.conf.j2
+    dest: /etc/ssh/sshd_config.d/99-organic-hardening.conf
+    owner: root
+    group: root
+    mode: "0644"
+    validate: "/usr/sbin/sshd -t -f %s"
+  notify: Reload sshd
+
+- name: Forwarding IPv6 persistente per rete edge routed
+  ansible.posix.sysctl:
+    name: net.ipv6.conf.all.forwarding
+    value: "{{ organic_ipv6_forwarding }}"
+    state: present
+    sysctl_file: /etc/sysctl.d/99-organic-ipv6-forward.conf
+    reload: true
+
+- name: RFC 7217 su interfacce host esplicitamente configurate
+  ansible.posix.sysctl:
+    name: "net.ipv6.conf.{{ item }}.addr_gen_mode"
+    value: "2"
+    state: present
+    sysctl_file: /etc/sysctl.d/99-organic-rfc7217.conf
+    reload: true
+  loop: "{{ organic_rfc7217_interfaces }}"
+  when: organic_rfc7217_interfaces | length > 0
+
+- name: Timezone IANA
+  ansible.builtin.file:
+    src: "/usr/share/zoneinfo/{{ organic_timezone }}"
+    dest: /etc/localtime
+    state: link
+    force: true
+  when: organic_timezone | length > 0

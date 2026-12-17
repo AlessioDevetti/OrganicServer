@@ -1,0 +1,56 @@
+---
+- name: Bootstrap host Debian, Docker, rete IPv6 e runtime agente
+  hosts: organic_servers
+  become: true
+  gather_facts: true
+  pre_tasks:
+    - name: Target Debian obbligatorio
+      ansible.builtin.assert:
+        that:
+          - ansible_distribution == 'Debian'
+        fail_msg: "OrganicServer supporta esclusivamente Debian"
+  roles:
+    - base_host
+    - docker_engine
+    - nftables
+    - gitops_runner
+    - agent_runtime
+  post_tasks:
+    - name: Verifica forwarding IPv6 attivo
+      ansible.builtin.command:
+        argv: [sysctl, -n, net.ipv6.conf.all.forwarding]
+      register: bootstrap_forwarding
+      changed_when: false
+      check_mode: false
+    - name: Assert forwarding IPv6 = 1
+      ansible.builtin.assert:
+        that:
+          - bootstrap_forwarding.stdout | trim == '1'
+        fail_msg: "net.ipv6.conf.all.forwarding non e' 1"
+
+    - name: Verifica Docker Engine
+      ansible.builtin.command:
+        argv: [docker, version, --format, "{{ '{{.Server.Version}}' }}"]
+      register: bootstrap_docker_version
+      changed_when: false
+      check_mode: false
+    - name: Assert Docker Engine raggiungibile
+      ansible.builtin.assert:
+        that:
+          - bootstrap_docker_version.rc == 0
+          - bootstrap_docker_version.stdout | trim | length > 0
+        fail_msg: "Docker Engine non raggiungibile dopo bootstrap"
+
+    - name: Verifica policy firewall host (nessun filtro host con policy none)
+      ansible.builtin.command:
+        argv: [nft, list, ruleset]
+      register: bootstrap_nft_rules
+      changed_when: false
+      check_mode: false
+      failed_when: false
+    - name: Avviso policy host_firewalling none
+      ansible.builtin.debug:
+        msg: >-
+          host_firewalling=none: il filtraggio edge resta sul router upstream;
+          eventuali regole host preesistenti vanno verificate dall'operatore.
+      when: bootstrap_nft_rules.rc == 0

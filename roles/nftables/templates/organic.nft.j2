@@ -1,0 +1,23 @@
+#!/usr/sbin/nft -f
+# OrganicServer — template nftables famiglia inet (solo opt-in policy).
+# ATTENZIONE: con policy host_firewalling=none questo file NON viene caricato.
+# Non eseguire flush ruleset: Docker gestisce le proprie catene iptables-nft.
+# Il forwarding edge resta consentito; il filtraggio ingress/egress resta
+# delegato al router upstream salvo policy esplicita dell'operatore.
+table inet organic_filter {
+    chain input {
+        type filter hook input priority 0; policy drop;
+        iif lo accept
+        ct state established,related accept
+        icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept
+        tcp dport {{ nftables_ssh_port }} accept
+    }
+
+    chain forward {
+        type filter hook forward priority 0; policy accept;
+    }
+
+    chain output {
+        type filter hook output priority 0; policy accept;
+    }
+}

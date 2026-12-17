@@ -1,12 +1,18 @@
 # ------------------------------------------------------------------
-# Segreti e variabili d'ambiente reali
+# Segreti, Vault, inventory reale e variabili d'ambiente
 # ------------------------------------------------------------------
 .env
 .env.*
 !.env.example
 !.env.*.example
-
-# Chiavi private, certificati, token e file SOPS in chiaro
+inventory/hosts.yml
+inventory/host_vars/*.yml
+!inventory/host_vars/*.example
+inventory/group_vars/all/vault.yml
+inventory/**/vault.yml
+*.vault
+.vault-pass
+vault-pass*
 *.pem
 *.key
 *.age
@@ -17,15 +23,22 @@ secrets/
 notify.env
 
 # ------------------------------------------------------------------
-# Dati runtime/output dell'agente (NON FIDATI, regenerabili)
-# La cartella runtime/ contiene solo il README versionato; snapshot,
-# report e bozze restano fuori da Git (o in /var/lib/organic-server).
+# Ansible runtime/artifact (nessun commit)
+# ------------------------------------------------------------------
+.ansible/
+*.retry
+__pycache__/
+*.pyc
+collections/
+
+# ------------------------------------------------------------------
+# Dati runtime/output agente (NON FIDATI, rigenerabili)
 # ------------------------------------------------------------------
 runtime/*
 !runtime/README.md
 
 # ------------------------------------------------------------------
-# Volumi dati locali, backup e file temporanei
+# Volumi dati locali, backup e temporanei
 # ------------------------------------------------------------------
 data/
 backups/

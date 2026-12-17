@@ -1,0 +1,21 @@
+---
+organic_repo_root: /opt/organic-server
+organic_runtime_dir: /var/lib/organic-server/runtime
+organic_workdir: /var/lib/organic-server/agent-work
+organic_agent_user: organic-agent
+organic_agent_env_file: /etc/organic-server/agent.env
+organic_agent_lock_file: /var/lib/organic-server/runtime/agent.lock
+organic_ansible_playbook_bin: /usr/bin/ansible-playbook
+organic_agent_cmd: "/usr/local/bin/opencode run"
+organic_agent_timeout: 900
+organic_llm_alert_threshold: 2
+organic_max_iterations: 3
+organic_max_changed_files: 10
+organic_max_stacks: 2
+organic_min_free_mb: 1024
+organic_max_disk_used_pct: 90
+organic_ipv6_probe_host: ""
+organic_agent_timer_on_calendar: "*-*-* 06:00:00"
+organic_agent_timer_persistent: false
+organic_runtime_retention_days: 14
+organic_runtime_max_files: 30

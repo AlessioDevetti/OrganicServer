@@ -1,0 +1,38 @@
+---
+- name: Nome stack da rimuovere
+  ansible.builtin.set_fact:
+    docker_stack_absent_name: "{{ absent_item.name | default(absent_item) }}"
+
+- name: Verifica nome stack assente
+  ansible.builtin.assert:
+    that:
+      - docker_stack_absent_name is match('^[a-z0-9][a-z0-9_-]*$')
+    fail_msg: "Nome stack non valido per absent: {{ docker_stack_absent_name }}"
+
+- name: Directory compose segnaposto per stack assente
+  ansible.builtin.file:
+    path: "{{ docker_stack_state_dir }}/absent/{{ docker_stack_absent_name }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Compose segnaposto per rimozione progetto
+  ansible.builtin.copy:
+    dest: "{{ docker_stack_state_dir }}/absent/{{ docker_stack_absent_name }}/compose.yml"
+    content: |
+      name: {{ docker_stack_absent_name }}
+      services: {}
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Rimuovi container stack {{ docker_stack_absent_name }} (nessun volume rimosso)
+  community.docker.docker_compose_v2:
+    project_src: "{{ docker_stack_state_dir }}/absent/{{ docker_stack_absent_name }}"
+    files:
+      - compose.yml
+    project_name: "{{ docker_stack_absent_name }}"
+    state: absent
+    remove_orphans: true
+    remove_volumes: false

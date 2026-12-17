@@ -1,0 +1,3 @@
+---
+nftables_policy_file: "{{ playbook_dir }}/../network-policy.yml"
+nftables_ssh_port: 22

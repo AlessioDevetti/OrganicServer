@@ -1,0 +1,16 @@
+{{
+  {
+    "ipv6": docker_ipv6,
+    "fixed-cidr-v6": docker_fixed_cidr_v6,
+    "ip6tables": docker_ip6tables,
+    "ip-forward": docker_ip_forward,
+    "experimental": docker_experimental,
+    "log-driver": docker_log_driver,
+    "log-opts": {
+      "max-size": docker_log_max_size,
+      "max-file": docker_log_max_file
+    },
+    "live-restore": docker_live_restore,
+    "no-new-privileges": docker_no_new_privileges
+  } | to_nice_json
+}}

@@ -1,0 +1,7 @@
+---
+# Versioni pinnate e verificate su Ansible Galaxy (richiedono ansible-core >= 2.15).
+collections:
+  - name: community.docker
+    version: "4.8.11"
+  - name: ansible.posix
+    version: "2.1.0"

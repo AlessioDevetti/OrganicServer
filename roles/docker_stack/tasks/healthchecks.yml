@@ -1,0 +1,37 @@
+---
+- name: Leggi healthchecks.txt se presente
+  ansible.builtin.slurp:
+    src: "{{ docker_stack_repo_root }}/stacks/{{ healthchecks_stack }}/healthchecks.txt"
+  register: docker_stack_hc_file
+  failed_when: false
+
+- name: Normalizza endpoint healthcheck esterni
+  ansible.builtin.set_fact:
+    docker_stack_hc_lines: >-
+      {{ (docker_stack_hc_file.content | default('') | b64decode).splitlines()
+         | map('regex_replace', '\\s*#.*$', '')
+         | map('trim')
+         | reject('match', '^$')
+         | list }}
+
+- name: Verifica formato healthcheck
+  ansible.builtin.assert:
+    that:
+      - item is match('^(https?://|tcp://)')
+    fail_msg: "healthchecks.txt: formato non valido ({{ item }})"
+  loop: "{{ docker_stack_hc_lines }}"
+
+- name: Verifica endpoint HTTP(S) healthcheck
+  ansible.builtin.uri:
+    url: "{{ item }}"
+    method: GET
+    status_code: 200
+    timeout: 5
+  loop: "{{ docker_stack_hc_lines | select('match', '^https?://') | list }}"
+
+- name: Verifica endpoint TCP healthcheck
+  ansible.builtin.wait_for:
+    host: "{{ item | regex_replace('^tcp://', '') | regex_replace(':[0-9]+$', '') | regex_replace('^\\[|\\]$', '') }}"
+    port: "{{ (item | regex_replace('^.*:', '') | int) }}"
+    timeout: 5
+  loop: "{{ docker_stack_hc_lines | select('match', '^tcp://') | list }}"

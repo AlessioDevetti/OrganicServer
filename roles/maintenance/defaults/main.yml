@@ -1,0 +1,4 @@
+---
+organic_runtime_dir: /var/lib/organic-server/runtime
+organic_runtime_retention_days: 14
+organic_runtime_max_files: 30

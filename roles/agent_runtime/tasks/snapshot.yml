@@ -1,0 +1,31 @@
+---
+# Snapshot runtime read-only, delimitato e troncato (dati non fidati).
+- name: Timestamp snapshot UTC
+  ansible.builtin.set_fact:
+    organic_snapshot_ts: "{{ lookup('pipe', 'date -u +%Y%m%dT%H%M%SZ') }}"
+
+- name: Comandi snapshot read-only (nessuna scrittura host)
+  ansible.builtin.command:
+    argv: "{{ item.argv }}"
+  loop:
+    - { name: disk, argv: [df, -h, /] }
+    - { name: memory, argv: [free, -m] }
+    - { name: docker_ps, argv: [docker, ps, -a] }
+    - { name: docker_networks, argv: [docker, network, ls] }
+    - { name: listeners_ipv6, argv: [ss, -6, -tulpn] }
+    - { name: listeners_ipv4, argv: [ss, -4, -tulpn] }
+    - { name: recent_errors, argv: [journalctl, -p, err, -n, 40, --no-pager, -o, short-iso] }
+    - { name: ipv6_forwarding, argv: [sysctl, net.ipv6.conf.all.forwarding] }
+    - { name: ipv6_routes, argv: [ip, -6, route] }
+  register: organic_snapshot_cmd
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Scrivi snapshot delimitato in runtime
+  ansible.builtin.template:
+    src: snapshot.txt.j2
+    dest: "{{ organic_runtime_dir }}/snapshots/snapshot-{{ organic_snapshot_ts }}.txt"
+    owner: "{{ organic_agent_user }}"
+    group: "{{ organic_agent_user }}"
+    mode: "0600"

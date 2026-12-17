@@ -1,0 +1,65 @@
+---
+- name: Verifica prerequisiti agent_runtime
+  ansible.builtin.assert:
+    that:
+      - organic_repo_root is string
+      - organic_runtime_dir not in ['', '/', '.']
+      - organic_agent_user is string
+      - organic_agent_env_file is match('^/etc/organic-server/')
+      - organic_ansible_playbook_bin is match('^/')
+    fail_msg: "Configurazione agent_runtime non valida"
+
+- name: Directory configurazione /etc/organic-server
+  ansible.builtin.file:
+    path: /etc/organic-server
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Runtime e worktree agente
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ organic_agent_user }}"
+    group: "{{ organic_agent_user }}"
+    mode: "0700"
+  loop:
+    - "{{ organic_runtime_dir }}"
+    - "{{ organic_runtime_dir }}/snapshots"
+    - "{{ organic_runtime_dir }}/reports"
+    - "{{ organic_runtime_dir }}/drafts"
+    - "{{ organic_workdir }}"
+
+- name: File ambiente agente (0600)
+  ansible.builtin.template:
+    src: agent.env.j2
+    dest: "{{ organic_agent_env_file }}"
+    owner: root
+    group: root
+    mode: "0600"
+
+- name: Unit systemd agente 06:00 hardened
+  ansible.builtin.template:
+    src: organic-agent.service.j2
+    dest: /etc/systemd/system/organic-agent.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd
+
+- name: Timer systemd agente 06:00
+  ansible.builtin.template:
+    src: organic-agent.timer.j2
+    dest: /etc/systemd/system/organic-agent.timer
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd
+
+- name: Abilita timer agente
+  ansible.builtin.systemd:
+    name: organic-agent.timer
+    enabled: true
+    state: started
+    daemon_reload: true

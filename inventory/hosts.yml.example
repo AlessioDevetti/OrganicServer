@@ -1,0 +1,14 @@
+---
+# Copiare in inventory/hosts.yml (ignorato da Git) e sostituire i segnaposto.
+# Per il runner Gitea locale sulla VM usare ansible_connection: local e
+# ansible_become: true (utente organic-deploy con sudo limitato).
+all:
+  children:
+    organic_servers:
+      hosts:
+        organic-server:
+          ansible_host: "2001:db8::10"
+          ansible_user: organic-deploy
+          ansible_ssh_private_key_file: "~/.ssh/organic-deploy"
+          # ansible_connection: local
+          # ansible_become: true
