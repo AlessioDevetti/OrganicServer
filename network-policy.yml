@@ -3,12 +3,24 @@
 #
 # File di proprietà dell'operatore umano: modificabile solo tramite PR
 # approvata da CODEOWNERS e mai da branch ai/* (vedi scripts/check-protected-paths.sh).
-# Le pipeline leggono SEMPRE questo file dal branch protetto di default
-# (origin/main), mai dalla versione proposta nella PR/MR.
+# Le pipeline leggono SEMPRE questo file dal branch di base di riferimento
+# (main locale offline-first, origin/main in CI remota), mai dalla versione
+# proposta nella PR/MR.
 #
 # default_stack:
-#   ipv6-only   stato implicito obbligatorio, senza NAT IPv4
+#   ipv6-only   stato implicito obbligatorio, senza NAT IPv4/IPv6
 #   dual-stack  consentito SOLO per i servizi elencati in exceptions
+#
+# Architettura rete edge (routed, firewall upstream):
+#   - edge è IPv6-only routed: ogni servizio è raggiungibile direttamente
+#     tramite indirizzo IPv6 statico; nessun reverse proxy obbligatorio.
+#   - Host Docker = router di transito: net.ipv6.conf.all.forwarding=1
+#     persistente sull'host Debian; nessun NAT66/masquerade IPv6.
+#   - ACL/filtraggio di ingresso: delegati al router upstream (es. OPNsense)
+#     con rotta statica per la subnet edge verso l'IPv6 dell'host Docker e
+#     regola Pass limitata alle sorgenti autorizzate (es. WireGuard/LAN).
+#   - La rete internal resta isolata (internal: true): nessuna esposizione
+#     né forward verso l'esterno per database/servizi interni.
 #
 # Campi di una eccezione:
 #   service:       nome del servizio Compose (services.<name>)
@@ -22,6 +34,11 @@
 # ==================================================================
 
 default_stack: ipv6-only
+
+edge:
+  gateway_mode_ipv6: routed
+  nat: none
+  ingress_filtering: upstream-router
 
 # Solo l'operatore umano può aggiungere/modificare eccezioni (protetto via CODEOWNERS e CI)
 exceptions: []

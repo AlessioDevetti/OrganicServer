@@ -25,12 +25,12 @@ Modifica **solo** file sotto `stacks/<nome-stack>/`; non toccare `.ai/`, `script
 
 - Immagine pinnata a versione precisa o digest (`image@sha256:...`); mai `:latest` o tag mobili.
 - Default `ipv6-only`: usa `ipv6_address` deterministico secondo `.ai/NETWORK.md` (`internal` da `::10`, `edge` da `::20`). **Nessun** `ipv4_address`, `enable_ipv4`, `0.0.0.0`, subnet IPv4 o NAT.
-- Rete esterna: `internal` per backend/database (senza `ports:`), `edge` solo per reverse proxy/servizi esposti. Non ridefinire `edge`/`internal`.
+- Rete `edge` IPv6-only **routed** (`gateway_mode_ipv6: routed`): i servizi esposti sono raggiungibili direttamente al proprio IPv6 statico tramite l'host Docker router e il router upstream (OPNsense) che applica ACL/Pass (es. WireGuard/LAN; `AllowedIPs` include la subnet edge). **Non serve un reverse proxy obbligatorio né `ports:`**: usa `edge` + `ipv6_address` + `expose:`. `internal` resta isolata per backend/database (senza `ports:`). Non ridefinire `edge`/`internal`.
 - Se il servizio richiede IPv4 e non esiste eccezione `dual-stack` valida in `network-policy.yml` su `main`: **fermati**, non aggiungere IPv4; proponi nella PR/MR o in una issue alternative IPv6, NAT64/DNS64 o richiesta di eccezione `egress-only`.
 
 ## 3. Hardening obbligatorio (non rimovibile)
 
-Mantieni in `stacks/<nome-stack>/compose.yml`: `user` non-root esplicito; `security_opt: ["no-new-privileges:true"]`; `cap_drop: ["ALL"]`; `read_only: true` + `tmpfs` limitati; `restart: unless-stopped`; `healthcheck` reale su `[::1]` o indirizzo IPv6; nessun mount di `docker.sock`; nessun `privileged`, `pid: host`, `network_mode: host`, `ipc: host`; pubblicazione porte solo reverse proxy con binding `[::]:porta:porta`; segreti via `env_file` esterno `/etc/organic-server/secrets/<stack>.env` (`required: false` solo per validazione).
+Mantieni in `stacks/<nome-stack>/compose.yml`: `user` non-root esplicito; `security_opt: ["no-new-privileges:true"]`; `cap_drop: ["ALL"]`; `read_only: true` + `tmpfs` limitati; `restart: unless-stopped`; `healthcheck` reale su `[::1]` o indirizzo IPv6; nessun mount di `docker.sock`; nessun `privileged`, `pid: host`, `network_mode: host`, `ipc: host`; `ports:` non necessario per edge routed (se eccezionale solo binding `[::]:porta:porta`); segreti via `env_file` esterno `/etc/organic-server/secrets/<stack>.env` (`required: false` solo per validazione). Verifica routing/ACL: `sysctl net.ipv6.conf.all.forwarding` atteso `1`, `docker network inspect edge` con `gateway_mode_ipv6=routed`, rotta statica edge e regola Pass su OPNsense.
 
 ## 4. Validazione e PR/MR
 

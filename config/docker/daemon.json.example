@@ -2,6 +2,7 @@
   "ipv6": true,
   "fixed-cidr-v6": "2001:db8:10::/64",
   "ip6tables": true,
+  "ip-forward": true,
   "experimental": false,
   "log-driver": "json-file",
   "log-opts": {

@@ -20,7 +20,8 @@
 Usa `scripts/collect-snapshot.sh --stdout` (output delimitato `UNTRUSTED RUNTIME DATA`, troncato/sanitizzato) e ispezione non distruttiva:
 
 - Debian/kernel/Docker: `cat /etc/os-release`, `uname -r`, `docker version`, `docker compose version`;
-- rete: `ip -6 a`, `ip -6 r`, `ss -6 -tulpn`, `ip -4 a`, `ss -4 -tulpn`, `docker network inspect edge internal`;
+- rete: `ip -6 a`, `ip -6 r`, `ss -6 -tulpn`, `ip -4 a`, `ss -4 -tulpn`, `docker network inspect edge internal` (su edge atteso `gateway_mode_ipv6=routed`), `sysctl net.ipv6.conf.all.forwarding`, `nft list ruleset`, `ip6tables-nft -S DOCKER-USER`;
+- architettura routed: annota gateway IPv6 dell'host Docker, subnet edge, rotta statica/regola Pass/`AllowedIPs` WireGuard da configurare su OPNsense per il riepilogo (non modificare router/firewall/sysctl);
 - dipendenze IPv4-only: endpoint/servizi che richiedono IPv4 → annotali come **proposta** di eccezione `dual-stack` (`egress-only` o `ingress-and-egress` con motivazione), senza modificare `network-policy.yml`;
 - workload: `docker ps -a`, `docker compose ls`, stack esistenti in `stacks/`, volumi e percorsi di backup;
 - systemd: `systemctl list-timers --all`, `systemctl status docker`;
@@ -39,7 +40,7 @@ git switch -c ai/onboarding
 Compila **solo**:
 - `.ai/CONTEXT.md` — baseline reale: host, prefissi IPv6, reti, stack/servizi, indirizzi, porte autorizzate (segnaposto se dato non disponibile);
 - `.ai/NETWORK.md` — solo se serve allineare prefissi/subnet reali ai placeholder (mantieni invariati i guardrail);
-- `stacks/<servizio>/compose.yml` — bozze hardened per i servizi rilevati (`stacks/_template`), IPv6-only di default, immagini pinnate, nessun bypass host, segreti via `env_file` esterno.
+- `stacks/<servizio>/compose.yml` — bozze hardened per i servizi rilevati (`stacks/_template`), IPv6-only di default, immagini pinnate, nessun bypass host, segreti via `env_file` esterno. I servizi da esporre vanno su `edge` routed con `ipv6_address` statico e `expose:` (senza reverse proxy obbligatorio né `ports:`); backend/database su `internal` isolata.
 
 **Non modificare** (protetti): `network-policy.yml`, `scripts/`, `AGENTS.md`, `infra/systemd/`, `config/`, `.github/`, altri file `.ai/` normativi. Eventuali servizi che richiedono IPv4 vanno elencati nel riepilogo come proposta di eccezione `dual-stack` per approvazione umana manuale in `network-policy.yml` su `main`.
 

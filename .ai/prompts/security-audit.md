@@ -18,9 +18,16 @@ scripts/validate-static.sh
 scripts/check-network-policy.sh --base main --head HEAD
 scripts/check-network-policy.sh --check-expiry --base main
 scripts/check-protected-paths.sh --base main --head HEAD --head-branch "$(git branch --show-current)"
+# read-only routing/firewall (da snapshot/wrapper allowlistato):
+sysctl net.ipv6.conf.all.forwarding
+ip -6 route
+docker network inspect edge --format '{{.Name}} opts={{json .Options}} ipam={{json .IPAM.Config}}'
+nft list ruleset
+ip6tables-nft -S DOCKER-USER
 ```
 
 - **Esposizione IPv4 residua:** listener IPv4 e mapping porte dallo snapshot; atteso solo traffico IPv6 salvo eccezione `dual-stack` valida in `network-policy.yml` su `main`. `0.0.0.0`, subnet IPv4, `ipv4_address`, `enable_ipv4: true` sono anomalie senza eccezione.
+- **Architettura edge routed / NAT:** verificare `network-policy.yml` (`edge.gateway_mode_ipv6: routed`, `nat: none`), `stacks/_network/compose.yml` (`gateway_mode_ipv6: routed`, `enable_ip_masquerade: false`), `docker network inspect edge` (options routed, IPAM IPv6, EnableIPv4=false), assenza NAT66/masquerade IPv6, `sysctl net.ipv6.conf.all.forwarding` = `1`, rotta statica/Pass/`AllowedIPs` WireGuard su OPNsense (segnalare se mancanti). Verificare che `internal` resti isolata e che in `nft list ruleset`/`ip6tables-nft -S DOCKER-USER` il forward verso la subnet `edge` sia consentito (ACL delegata al router) e la subnet `internal` sia in drop. Non è richiesto un reverse proxy su `edge`: l'assenza non è un'anomalia.
 - **Policy scadute:** `review_after` superato -> segnalare come errore e proporre rinnovo/rimozione all'operatore.
 - **Hardening stack:** `validate-static.sh` verifica immagini pinnate, sintassi Compose, `docker.sock`, `privileged`, `network_mode: host`, healthcheck, prompt bloat `.ai/`, segreti/IP non documentali.
 - **Segreti:** `.env` reali non tracciati, nessuna chiave/token nei file; eventuale segreto trovato non va riprodotto: rimuoverlo dal working tree, segnalare incidente e richiedere rotazione.
