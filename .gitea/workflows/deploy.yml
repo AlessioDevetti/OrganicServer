@@ -1,16 +1,11 @@
 name: deploy
 
-# Deploy automatico SOLO su push/merge in main. Runner isolato organic-deploy
-# (unico utente con Docker/sudo), mai l'agente AI.
+# Modalità A (default): deploy automatico SOLO su push/merge in main.
+# Runner isolato organic-deploy; sudoers limitato a nixos-rebuild switch/rollback.
 on:
   push:
     branches: [main]
   workflow_dispatch:
-    inputs:
-      before_sha:
-        description: "Commit di partenza opzionale (default: state file / HEAD^)"
-        required: false
-        default: ""
 
 permissions:
   contents: read
@@ -23,9 +18,6 @@ jobs:
     concurrency:
       group: deploy-production
       cancel-in-progress: false
-    env:
-      ORGANIC_ANSIBLE_INVENTORY: /etc/organic-server/ansible/hosts.yml
-      ORGANIC_VAULT_PASSWORD_FILE: /etc/organic-server/ansible/.vault-pass
     steps:
       - name: Checkout main
         uses: actions/checkout@v4
@@ -40,25 +32,49 @@ jobs:
           git fetch origin main
           git checkout -B main origin/main
 
-      - name: Installa collection Ansible pinnate
+      - name: Pre-flight validazione (policy dual-stack, hardening, Nix statici)
         run: |
           set -euo pipefail
-          ansible-galaxy collection install -r requirements.yml
+          test -f flake.lock
+          python3 tools/validate_repo.py all \
+            --base origin/main \
+            --policy-ref HEAD \
+            --head HEAD \
+            --head-branch main \
+            --actor "${GITHUB_ACTOR:-}"
 
-      - name: Deploy stack modificati tramite Ansible (solo main)
-        env:
-          BEFORE_SHA: ${{ inputs.before_sha || github.event.before }}
-          AFTER_SHA: ${{ github.sha }}
-          ORGANIC_REPO_ROOT: ${{ github.workspace }}
+      - name: Verifica flake (senza scrivere lockfile)
         run: |
           set -euo pipefail
-          test -f "${ORGANIC_ANSIBLE_INVENTORY}"
-          vault_args=()
-          if [ -f "${ORGANIC_VAULT_PASSWORD_FILE}" ]; then
-            vault_args=(--vault-password-file "${ORGANIC_VAULT_PASSWORD_FILE}")
+          nix flake check --no-build --no-write-lock-file
+
+      - name: Salva generazione NixOS precedente
+        run: |
+          set -euo pipefail
+          readlink -f /run/current-system > /tmp/organic-previous-system
+
+      - name: Applica NixOS target (nixos-rebuild switch)
+        run: |
+          set -euo pipefail
+          sudo -n /run/current-system/sw/bin/nixos-rebuild switch --flake .#target
+
+      - name: Healthcheck post-switch (read-only)
+        run: |
+          set -euo pipefail
+          systemctl is-active --quiet docker
+          test "$(sysctl -n net.ipv6.conf.all.forwarding)" = "1"
+          docker network inspect edge --format '{{.EnableIPv6}} {{.EnableIPv4}} {{index .Options "com.docker.network.bridge.gateway_mode_ipv6"}}' | grep -q '^true true routed$'
+          docker network inspect internal --format '{{.EnableIPv6}} {{.EnableIPv4}} {{.Internal}}' | grep -q '^true true true$'
+          systemctl is-active --quiet organic-network.service
+
+      - name: Rollback generazione NixOS precedente su fallimento
+        if: failure()
+        run: |
+          set -euo pipefail
+          if [ -f /tmp/organic-previous-system ]; then
+            current="$(readlink -f /run/current-system || true)"
+            previous="$(cat /tmp/organic-previous-system || true)"
+            if [ -n "${previous}" ] && [ "${current}" != "${previous}" ]; then
+              sudo -n /run/current-system/sw/bin/nixos-rebuild switch --rollback || true
+            fi
           fi
-          ansible-playbook -i "${ORGANIC_ANSIBLE_INVENTORY}" "${vault_args[@]}" \
-            playbooks/deploy.yml \
-            -e before_sha="${BEFORE_SHA:-}" \
-            -e after_sha="${AFTER_SHA}" \
-            -e organic_repo_root="${ORGANIC_REPO_ROOT}"

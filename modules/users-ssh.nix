@@ -35,7 +35,9 @@ in {
       home = "/var/lib/organic-server/organic-deploy";
       createHome = true;
       shell = pkgs.bash;
-      extraGroups = [ "docker" "wheel" ];
+      # Nessun gruppo wheel (niente sudo generico): solo Docker + regole sudoers
+      # limitate ai comandi di rebuild/rollback NixOS.
+      extraGroups = [ "docker" ];
       openssh.authorizedKeys.keys = [ ];
     };
 
@@ -44,7 +46,11 @@ in {
         users = [ "organic-deploy" ];
         commands = [
           {
-            command = "ALL";
+            command = "/run/current-system/sw/bin/nixos-rebuild switch --flake *";
+            options = [ "NOPASSWD" ];
+          }
+          {
+            command = "/run/current-system/sw/bin/nixos-rebuild switch --rollback";
             options = [ "NOPASSWD" ];
           }
         ];

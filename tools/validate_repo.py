@@ -1197,12 +1197,19 @@ def check_static(strict: bool) -> int:
             rep.fail("validate.yml deve girare su pull_request e richiamare tools/validate_repo.py")
         if "nix flake" not in vt:
             rep.fail("validate.yml deve includere validazione nix flake")
-        if "pull_request" in dt_ or "branches: [main]" not in dt_ or "playbooks/deploy.yml" not in dt_:
-            rep.fail("deploy.yml deve girare solo su main ed eseguire playbooks/deploy.yml")
+        if "pull_request" in dt_ or "branches: [main]" not in dt_ or "nixos-rebuild switch --flake" not in dt_:
+            rep.fail("deploy.yml deve girare solo su main ed eseguire nixos-rebuild switch --flake")
         if "organic-deploy" not in dt_:
             rep.fail("deploy.yml deve usare runner isolato organic-deploy")
-        if "schedule" not in mt or "playbooks/drift.yml" not in mt or "playbooks/maintenance.yml" not in mt:
-            rep.fail("maintenance.yml deve essere schedulato e chiamare drift/maintenance")
+        if "ansible-playbook" in dt_:
+            rep.fail("deploy.yml non deve piu' usare Ansible")
+        if "schedule" not in mt or "tools/validate_repo.py" not in mt or "nix flake" not in mt:
+            rep.fail("maintenance.yml deve essere schedulato e usare validate_repo.py + nix flake")
+        mt_active = "\n".join(
+            line for line in mt.splitlines() if not line.lstrip().startswith("#")
+        )
+        if "nixos-rebuild switch" in mt_active:
+            rep.fail("maintenance.yml non deve eseguire switch (solo dry-build/read-only)")
         if not any(
             "tools/validate_repo.py" in p.read_text(encoding="utf-8")
             for p in (wf_validate, wf_deploy, wf_maint)
@@ -1293,7 +1300,13 @@ def check_static(strict: bool) -> int:
         ],
         "modules/report.nix": ["TimeoutStartSec = 30", "organic-report@", "%i", "ORGANIC_REPORT_COMMIT"],
         "modules/secrets.nix": ["sops.templates", "defaultSopsFile", "age.keyFile", "gitea_report_token"],
-        "modules/users-ssh.nix": ["organic-agent", "organic-deploy", "NOPASSWD", "PermitRootLogin"],
+        "modules/users-ssh.nix": [
+            "organic-agent",
+            "organic-deploy",
+            "NOPASSWD",
+            "PermitRootLogin",
+            "/run/current-system/sw/bin/nixos-rebuild switch --rollback",
+        ],
         "hosts/target/default.nix": ["organic.network", "organic.stacks", "system.stateVersion", "organic.deploy.mode"],
         "tools/organic_report.py": ["validate_report", "truncate_log", "post_gitea_status", "REQUIRED_FIELDS"],
     }
@@ -1306,6 +1319,8 @@ def check_static(strict: bool) -> int:
         for needle in needles:
             if needle not in text:
                 net_problems.append(f"{rel}: manca '{needle}'")
+        if rel == "modules/users-ssh.nix" and 'command = "ALL"' in text:
+            net_problems.append("modules/users-ssh.nix: sudoers ALL generico vietato")
     for rel in ("modules/disk-small.nix", "modules/stacks.nix"):
         p = Path(rel)
         if p.is_file():

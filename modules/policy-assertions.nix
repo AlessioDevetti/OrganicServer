@@ -34,6 +34,14 @@ in {
       message = "network-policy.yml: filtraggio edge deve restare sul router upstream";
     }
     {
+      assertion = policy.edgeIpv4Ingress == "forbidden";
+      message = "network-policy.yml: edge.ipv4_ingress deve essere forbidden";
+    }
+    {
+      assertion = policy.internalIsolated == "true";
+      message = "network-policy.yml: internal.isolated deve essere true";
+    }
+    {
       assertion = config.networking.firewall.enable == false;
       message = "NixOS: networking.firewall.enable deve essere false con host_firewalling=none";
     }

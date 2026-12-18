@@ -141,13 +141,18 @@ def write_report(payload: dict[str, Any], report_dir: Path) -> Path:
     return dest
 
 
+def _warn(message: str) -> None:
+    print(f"organic-report: WARN {message}", file=sys.stderr)
+
+
 def post_gitea_status(payload: dict[str, Any], timeout: int = 10) -> bool:
-    """Aggiorna lo commit status Gitea; non solleva eccezioni."""
+    """Aggiorna lo commit status Gitea; logga warning espliciti e non solleva."""
     token = os.environ.get("ORGANIC_GITEA_TOKEN", "").strip()
     base_url = os.environ.get("ORGANIC_GITEA_URL", "").strip().rstrip("/")
     repo = os.environ.get("ORGANIC_GITEA_REPO", "").strip().strip("/")
     commit = str(payload.get("commit", "")).strip()
     if not token or not base_url or not repo or not commit or commit == "unknown":
+        _warn("commit status Gitea saltato: token/URL/repo/commit non disponibili")
         return False
     state = "success" if payload["outcome"] == "success" else "failure"
     description = payload["summary"][:MAX_DESCRIPTION_CHARS]
@@ -171,8 +176,21 @@ def post_gitea_status(payload: dict[str, Any], timeout: int = 10) -> bool:
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout) as response:
-            return 200 <= response.status < 300
-    except (urllib.error.URLError, OSError, ValueError):
+            if not (200 <= response.status < 300):
+                _warn(
+                    f"invio commit status Gitea fallito: HTTP {response.status} "
+                    "(target/agente non bloccati)"
+                )
+                return False
+            return True
+    except urllib.error.HTTPError as exc:
+        _warn(f"invio commit status Gitea fallito: HTTP {exc.code} {exc.reason}")
+        return False
+    except urllib.error.URLError as exc:
+        _warn(f"invio commit status Gitea fallito: rete non raggiungibile ({exc.reason})")
+        return False
+    except (OSError, ValueError) as exc:
+        _warn(f"invio commit status Gitea fallito: {exc}")
         return False
 
 
@@ -191,7 +209,7 @@ def main(argv: list[str]) -> int:
         posted = post_gitea_status(payload)
         print(
             f"organic-report: {outcome} scritto {dest} "
-            f"(gitea_status={'ok' if posted else 'skipped'})"
+            f"(gitea_status={'ok' if posted else 'non aggiornato'})"
         )
     except Exception as exc:  # noqa: BLE001 - non bloccare mai target/agente
         print(f"organic-report: WARN report non inviato: {exc}", file=sys.stderr)

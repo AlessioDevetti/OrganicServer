@@ -9,8 +9,13 @@
 - `flake.nix`: input `nixpkgs` e `sops-nix` pinnati; output
   `nixosConfigurations.target` e `checks.x86_64-linux.target`. Eseguire
   `nix flake lock` e committare `flake.lock` al primo utilizzo.
-- `lib/network-policy.nix`: parser minimale di `network-policy.yml` usato
-  dalle assertions build-time.
+- `lib/network-policy.nix`: parser minimale **puro Nix, senza IFD**
+  (`builtins.readFile` + `builtins.split`/`builtins.match` in valutazione,
+  nessuna derivation/yq/Python/rete): legge `network-policy.yml` dal sorgente
+  nel Nix store ed estrae gli scalari top-level e le chiavi a due spazi di
+  `edge`/`internal`; se una chiave manca o il formato cambia il valore è
+  `null` e le assertions falliscono fail-closed. È usato dalle assertions
+  build-time in `modules/policy-assertions.nix`.
 - `modules/network-ipv6.nix`: forwarding IPv6, RFC 7217 opzionale, firewall
   host disabilitato, opzioni subnet/IPv4 fallback.
 - `modules/policy-assertions.nix`: assertions build-time su policy e Docker.
@@ -19,7 +24,10 @@
 - `modules/stacks.nix`: reti condivise e stack Compose in `stacks/` tramite
   unit systemd (`up -d --remove-orphans` / `down --remove-orphans`, mai volumi).
 - `modules/users-ssh.nix`: utenti `organic-agent`/`organic-deploy` separati,
-  SSH hardening, tmpfiles runtime.
+  SSH hardening, tmpfiles runtime. `organic-deploy` non è nel gruppo `wheel`
+  e sudoers concede NOPASSWD solo a
+  `/run/current-system/sw/bin/nixos-rebuild switch --flake *` e
+  `/run/current-system/sw/bin/nixos-rebuild switch --rollback` (niente `ALL`).
 - `modules/secrets.nix`: `sops-nix`, chiave age fuori repo, `sops.templates`
   per `.env` stack e report.
 - `modules/disk-small.nix`: generazioni limitate, GC Nix, journald, prune
@@ -102,8 +110,14 @@ Policy: `network-policy.yml` (`default_stack: dual-stack-ipv6-first`,
 
 - **A — CI runner (default, `organic.deploy.mode = "ci"`):** PR → validate →
   approvazione umana → merge `main` → workflow `deploy.yml` su runner
-  `organic-deploy` → `nixos-rebuild switch --flake .#target`. Rollback:
-  generazione NixOS precedente; volumi/DB non ripristinati.
+  `organic-deploy` → pre-flight `tools/validate_repo.py` + `nix flake check`
+  → `sudo -n /run/current-system/sw/bin/nixos-rebuild switch --flake .#target`
+  → healthcheck read-only (Docker, forwarding IPv6, reti edge/internal,
+  `organic-network.service`). Su fallimento il workflow esegue
+  `nixos-rebuild switch --rollback` alla generazione precedente; volumi/DB non
+  ripristinati. `maintenance.yml` schedulato esegue expiry, validazione
+  statica/Nix, `nixos-rebuild build --flake .#target` (dry-build) e healthcheck
+  read-only, senza switch.
 - **B — `system.autoUpgrade` (opt-in Tier 3, `mode = "auto-upgrade"`):**
   timer pull diretto del flake da `main`; salta il runner CI/CD. Rischi:
   nessun health gate pre-switch, `main` compromesso arriva in produzione,
@@ -117,19 +131,35 @@ Policy: `network-policy.yml` (`default_stack: dual-stack-ipv6-first`,
   JSON è validato (`schema_version`, outcome, campi, timestamp UTC), log
   troncati/redatti, salvato in `/var/lib/organic-server/runtime/reports` come
   UNTRUSTED RUNTIME DATA; commit status Gitea aggiornato solo se token e commit
-  sono disponibili (altrimenti skip silenzioso, exit 0).
+  sono disponibili. In caso di errore di invio a Gitea viene stampato un
+  **WARN esplicito su stderr/journald** e il processo esce comunque 0 (non
+  bloccante).
 - Estensione futura opzionale: receiver HTTP(S) sulla macchina agente con
   HMAC/mTLS; il commit status Gitea resta il canale base.
 
-## 6. Verifiche locali consentite
+## 6. Comandi esatti sulla macchina con Nix
+
+Eseguire nella root del repository, come utente con accesso al daemon Nix
+(non serve `sudo` per build/check; `nixos-rebuild switch` solo dall'operatore):
 
 ```bash
-python3 tools/validate_repo.py all --base main --head HEAD --head-branch main
+# 1) Genera/aggiorna flake.lock (poi committare flake.lock)
+nix --extra-experimental-features 'nix-command flakes' flake lock
+
+# 2) Valida flake e check NixOS (senza switch)
+nix --extra-experimental-features 'nix-command flakes' flake check
+
+# 3) Dry-build completo del target (nessuno switch, crea solo result/ ignorato)
+nixos-rebuild build --flake .#target
+
+# 4) Validatori repository e test Python
+python3 tools/validate_repo.py all --base main --head HEAD --head-branch main --policy-ref HEAD
 python3 -m unittest discover -s tools -p 'test_*.py'
-nix flake check --no-build --no-write-lock-file   # se Nix disponibile
-nixos-rebuild build --flake .#target              # build, mai switch
 docker compose -f stacks/_network/compose.yml config --quiet
 ```
 
+Se `nix-command`/`flakes` non sono abilitati globalmente, prefissare i comandi
+`nix` con `--extra-experimental-features 'nix-command flakes'` e usare
+`NIX_CONFIG='experimental-features = nix-command flakes' nixos-rebuild build --flake .#target`.
 Non eseguire `nixos-rebuild switch`, `systemctl`, `docker compose up/down` o
 `nft` senza approvazione operatore e finestra di manutenzione.

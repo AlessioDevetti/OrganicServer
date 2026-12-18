@@ -1,5 +1,9 @@
-# Parser minimale e senza dipendenze del sottoinsieme YAML usato da
-# network-policy.yml. Serve alle assertions NixOS di build-time.
+# Parser minimale, puro Nix, del sottoinsieme YAML usato da network-policy.yml.
+# NON usa IFD (import-from-derivation: niente derivation, yq, Python o rete in
+# valutazione): builtins.readFile legge il file sorgente già copiato nel Nix
+# store dal flake, builtins.split/match estraggono scalari top-level e le chiavi
+# a due spazi di edge/internal. Se una chiave manca o il formato cambia, il
+# valore diventa null e le assertions falliscono in modo fail-closed.
 { file }:
 let
   rawLines = builtins.filter builtins.isString (builtins.split "\n" (builtins.readFile file));
@@ -33,4 +37,6 @@ in {
   edgeHostFirewalling = nested "host_firewalling";
   edgeIngressFiltering = nested "ingress_filtering";
   edgeEgressFiltering = nested "egress_filtering";
+  edgeIpv4Ingress = nested "ipv4_ingress";
+  internalIsolated = nested "isolated";
 }

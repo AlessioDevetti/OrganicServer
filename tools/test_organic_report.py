@@ -2,11 +2,16 @@
 """Test unitari per tools/organic_report.py (nessuna rete/host mutation)."""
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import json
+import os
 import pathlib
 import tempfile
 import unittest
+import urllib.error
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SPEC = importlib.util.spec_from_file_location("organic_report", ROOT / "tools" / "organic_report.py")
@@ -57,6 +62,31 @@ class ReportTest(unittest.TestCase):
             data = json.loads(dest.read_text(encoding="utf-8"))
             self.assertEqual(data["outcome"], "success")
         self.assertFalse(orpt.post_gitea_status(payload))
+
+    def test_gitea_error_logs_warning_and_does_not_raise(self) -> None:
+        payload = {
+            "schema_version": 1,
+            "timestamp_utc": "2026-01-01T00:00:00Z",
+            "host": "target",
+            "outcome": "failure",
+            "commit": "abc123",
+            "nixos_version": "26.11",
+            "summary": "test",
+            "logs": "",
+        }
+        env = {
+            "ORGANIC_GITEA_TOKEN": "placeholder-token",
+            "ORGANIC_GITEA_URL": "https://git.example.com",
+            "ORGANIC_GITEA_REPO": "owner/organic-server",
+        }
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, env, clear=False), \
+             mock.patch.object(orpt.urllib.request, "urlopen", side_effect=urllib.error.URLError("offline")), \
+             contextlib.redirect_stderr(err):
+            result = orpt.post_gitea_status(payload)
+        self.assertFalse(result)
+        self.assertIn("WARN", err.getvalue())
+        self.assertIn("Gitea", err.getvalue())
 
 
 if __name__ == "__main__":
