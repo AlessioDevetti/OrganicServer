@@ -1,30 +1,31 @@
 # OrganicServer
 
-**OrganicServer** è un template Debian per gestire un server in modo
-**dichiarativo, Ansible-only e GitOps** con Gitea: l'agente AI propone
-modifiche dichiarative su branch `ai/*`, apre una PR, l'operatore umano
-revisiona e approva nella web UI Gitea; il merge su `main` attiva il deploy
-automatico tramite Ansible sul runner isolato `organic-deploy`. Lo stato
-dell'host (OS, SSH, Docker Engine, rete IPv6, stack Compose, retention, runner)
-è gestito solo da ruoli/playbook idempotenti (`--check --diff`), senza script
-Bash operativi.
+**OrganicServer** è un template/harness IaC riutilizzabile per gestire un
+server in modo dichiarativo con **NixOS flake** e **GitOps Gitea**: l'agente
+(es. OpenClaw, consultato su richiesta) propone modifiche in `stacks/` su
+branch `ai/*`, apre una PR; l'umano approva nella UI Gitea e il merge su `main`
+attiva il deploy (Modalità A: runner `organic-deploy`; Modalità B opt-in:
+`system.autoUpgrade` pull diretto). Gli stack restano Docker Compose in
+`stacks/` orchestrati da unit systemd NixOS. La configurazione Ansible/Debian
+precedente resta solo come riferimento legacy fino al commit di rimozione a
+parità raggiunta.
 
 > [!WARNING]
-> **IPv6-only di default, edge routed, firewall host gated.**
-> `network-policy.yml` impone `default_stack: ipv6-only`,
-> `edge.gateway_mode_ipv6: routed`, `nat: none`, `host_firewalling: none`. Con
-> `host_firewalling: none` il ruolo `roles/nftables` è **gated** e non applica
-> regole host: tutto il filtraggio ingress/egress resta sul router upstream
-> (es. OPNsense/WireGuard). Il template nftables `inet` default-drop con ICMPv6
-> è disponibile solo come opt-in Tier 3 dopo modifica esplicita della policy.
-> Dettagli: `docs/network-ipv6-only.md`.
+> **Rete dual-stack IPv6-first, edge routed, firewall host gated.**
+> `network-policy.yml` impone `default_stack: dual-stack-ipv6-first`,
+> `edge.gateway_mode_ipv6: routed`, `nat: none`, `host_firewalling: none`,
+> IPv4 attivo come fallback di base senza NAT IPv4/port-forwarding manuali.
+> `networking.firewall.enable = false` (nessun filtro host; filtraggio sul
+> router upstream) e Docker `ip6tables = true` gestisce le proprie regole
+> interne. Dettagli e interazione: `docs/nixos.md` e
+> `docs/network-ipv6-only.md`.
 
-> **Target esclusivamente Debian** (12 bookworm / 13 trixie, amd64/arm64):
-> `systemd`, `apt`/`dpkg`, `nftables`/`iptables-nft`, Python 3, Docker Engine
-> con Compose v2 (`enable_ipv4: false`, `gateway_mode_ipv6=routed`).
-> Controller/runner: `ansible-core >= 2.15`, collection pinnate in
-> `requirements.yml` (`community.docker 4.8.11`, `ansible.posix 2.1.0`),
-> `python3-yaml`, `yamllint`, `ansible-lint`.
+> **Target NixOS** (`x86_64-linux`, flake `nixosConfigurations.target`):
+> `nix flake check` / `nixos-rebuild build --flake .#target`; Docker Engine
+> dual-stack (`ipv6`, `ip6tables`, `gateway_mode_ipv6=routed`), NixOS 26.11
+> pins in `flake.nix`, `sops-nix`, `python3` + PyYAML per
+> `tools/validate_repo.py`. Disco target ~20 GB con generazioni limitate, GC
+> Nix, journald 200M e prune Docker sicuro senza volumi.
 
 ## Quick start (operatore)
 
