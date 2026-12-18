@@ -1,0 +1,66 @@
+---
+- name: Verifica prerequisiti docker_engine
+  ansible.builtin.assert:
+    that:
+      - docker_ipv6 is true
+      - docker_ip6tables is true
+      - docker_ip_forward is true
+      - docker_fixed_cidr_v6 is string
+      - "':' in docker_fixed_cidr_v6"
+      - docker_fixed_cidr_v6 is not search('([0-9]{1,3}\.){3}[0-9]{1,3}')
+    fail_msg: "Docker daemon deve essere IPv6-first senza pool IPv4"
+
+- name: Directory keyring APT
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Chiave GPG repository Docker
+  ansible.builtin.get_url:
+    url: "{{ docker_apt_key_url }}"
+    dest: "{{ docker_apt_keyring }}"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Repository APT Docker stabile
+  ansible.builtin.apt_repository:
+    repo: >-
+      deb [arch={{ {'x86_64': 'amd64', 'aarch64': 'arm64'}.get(ansible_architecture, ansible_architecture) }} signed-by={{ docker_apt_keyring }}]
+      {{ docker_apt_repo_url }} {{ ansible_distribution_release }} stable
+    filename: docker
+    state: present
+
+- name: Installazione Docker Engine e Compose v2
+  ansible.builtin.apt:
+    name: "{{ docker_apt_packages }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Configurazione daemon Docker IPv6-first
+  ansible.builtin.template:
+    src: daemon.json.j2
+    dest: /etc/docker/daemon.json
+    owner: root
+    group: root
+    mode: "0644"
+    validate: "/usr/bin/dockerd --validate --config-file %s"
+  notify: Restart docker
+
+- name: Servizio Docker abilitato
+  ansible.builtin.systemd:
+    name: docker
+    enabled: true
+    state: started
+    daemon_reload: true
+
+- name: Utente deploy/runner nel gruppo docker (agente escluso)
+  ansible.builtin.user:
+    name: "{{ organic_deploy_user }}"
+    groups: docker
+    append: true
+    state: present

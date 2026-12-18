@@ -1,0 +1,13 @@
+[Unit]
+Description=OrganicServer daily agent run at 06:00 (GitOps proposal Gitea)
+Documentation=file://{{ organic_repo_root }}/docs/audit-restore-runbook.md
+
+[Timer]
+OnCalendar={{ organic_agent_timer_on_calendar }}
+AccuracySec=1min
+RandomizedDelaySec=0
+Persistent={{ 'true' if organic_agent_timer_persistent else 'false' }}
+Unit=organic-agent.service
+
+[Install]
+WantedBy=timers.target

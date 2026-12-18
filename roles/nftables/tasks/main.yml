@@ -1,0 +1,46 @@
+---
+# Ruolo OPZIONALE e GATED: con network-policy.yml edge.host_firewalling=none
+# non viene applicata alcuna regola host (il filtraggio resta sul router upstream).
+- name: Leggi network-policy.yml dal repository di controllo
+  ansible.builtin.set_fact:
+    nftables_policy: "{{ lookup('ansible.builtin.file', nftables_policy_file) | from_yaml }}"
+
+- name: Verifica policy host_firewalling
+  ansible.builtin.assert:
+    that:
+      - nftables_policy is mapping
+      - nftables_policy.edge is defined
+      - nftables_policy.edge.host_firewalling is defined
+      - nftables_policy.edge.host_firewalling in ['none', 'nftables']
+    fail_msg: "network-policy.yml: edge.host_firewalling deve essere 'none' o 'nftables'"
+
+- name: Calcola gating nftables dalla policy
+  ansible.builtin.set_fact:
+    nftables_manage: "{{ nftables_policy.edge.host_firewalling != 'none' }}"
+
+- name: Firewall host disabilitato dalla policy (nessuna regola applicata)
+  ansible.builtin.debug:
+    msg: >-
+      network-policy.yml impone edge.host_firewalling=none: ruolo nftables
+      in modalita skip, nessuna regola host caricata.
+  when: not (nftables_manage | bool)
+
+- name: Applica configurazione nftables opt-in (solo policy host_firewalling=nftables)
+  when: nftables_manage | bool
+  block:
+    - name: Template nftables famiglia inet (default drop ingress, ICMPv6 consentito)
+      ansible.builtin.template:
+        src: organic.nft.j2
+        dest: /etc/nftables.conf
+        owner: root
+        group: root
+        mode: "0640"
+        validate: "/usr/sbin/nft -c -f %s"
+      notify: Reload nftables
+
+    - name: Servizio nftables abilitato
+      ansible.builtin.systemd:
+        name: nftables
+        enabled: true
+        state: started
+        daemon_reload: true

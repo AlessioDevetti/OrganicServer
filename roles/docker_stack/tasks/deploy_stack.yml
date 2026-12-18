@@ -1,0 +1,35 @@
+---
+- name: Nome stack corrente
+  ansible.builtin.set_fact:
+    docker_stack_current: "{{ stack_item.name | default(stack_item) }}"
+
+- name: Verifica marker stateful
+  ansible.builtin.stat:
+    path: "{{ docker_stack_repo_root }}/stacks/{{ docker_stack_current }}/.stateful"
+  register: docker_stack_stateful_stat
+
+- name: Backup pre-deploy per stack stateful (Ansible tasks, mai shell)
+  ansible.builtin.include_tasks:
+    file: "{{ docker_stack_repo_root }}/stacks/{{ docker_stack_current }}/backup.yml"
+  when: docker_stack_stateful_stat.stat.exists
+
+- name: Applica stack {{ docker_stack_current }} con Compose v2
+  community.docker.docker_compose_v2:
+    project_src: "{{ docker_stack_repo_root }}/stacks/{{ docker_stack_current }}"
+    files:
+      - compose.yml
+    state: present
+    env_files:
+      - "{{ docker_stack_env_file }}"
+    pull: "{{ docker_stack_pull }}"
+    recreate: auto
+    remove_orphans: true
+    remove_volumes: false
+    wait: "{{ docker_stack_wait | bool }}"
+    wait_timeout: "{{ docker_stack_health_timeout | int }}"
+  register: docker_stack_deploy_result
+
+- name: Healthcheck esterni opzionali stacks/{{ docker_stack_current }}/healthchecks.txt
+  ansible.builtin.include_tasks: healthchecks.yml
+  vars:
+    healthchecks_stack: "{{ docker_stack_current }}"

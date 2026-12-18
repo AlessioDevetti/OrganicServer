@@ -1,0 +1,77 @@
+name: validate
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    concurrency:
+      group: validate-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - name: Checkout storia completa
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Installa tool validazione (Python, yamllint, Ansible)
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq python3-yaml yamllint ansible-core ansible-lint
+          python3 -c 'import yaml'
+          ansible-galaxy collection install -r requirements.yml
+
+      - name: yamllint
+        run: |
+          set -euo pipefail
+          yamllint .
+
+      - name: ansible-lint
+        run: |
+          set -euo pipefail
+          ansible-lint
+
+      - name: ansible-playbook --syntax-check
+        run: |
+          set -euo pipefail
+          for pb in playbooks/*.yml; do
+            ansible-playbook --syntax-check -i inventory/hosts.yml.example "$pb"
+          done
+
+      - name: Fetch base main
+        run: |
+          set -euo pipefail
+          git fetch origin main:refs/remotes/origin/main
+
+      - name: Check OPSEC e path protetti
+        env:
+          GITEA_ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          python3 tools/validate_repo.py protected \
+            --base origin/main --head HEAD \
+            --head-branch "${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}" \
+            --actor "${GITHUB_ACTOR:-${GITEA_ACTOR:-}}"
+
+      - name: Validazione rete, path protetti, hardening, OPSEC e segreti
+        env:
+          GITEA_ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          ansible-playbook -i inventory/hosts.yml.example playbooks/validate.yml \
+            -e validate_base=origin/main \
+            -e validate_head=HEAD \
+            -e validate_head_branch="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}" \
+            -e validate_actor="${GITHUB_ACTOR:-${GITEA_ACTOR:-}}" \
+            -e validate_strict=false

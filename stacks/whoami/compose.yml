@@ -1,33 +1,27 @@
 # ==================================================================
-# OrganicServer — stack pilota whoami (IPv6-only routed edge)
+# OrganicServer — stack pilota hardened (IPv6-only routed edge)
 #
-# Servizio HTTP minimale per validare la rete edge IPv6-only routed e il
-# baseline hardened. Derivato da stacks/_template/compose.yml.
-#
-# Nessuna porta pubblicata sull'host e nessun reverse proxy obbligatorio:
-# il container è raggiungibile direttamente al proprio indirizzo statico
-# IPv6 2001:db8:20::20 (placeholder RFC 3849 da sostituire in produzione)
-# tramite l'host Docker router e la rotta/ACL sul router upstream
-# (OPNsense, es. accesso consentito solo da WireGuard/LAN).
+# Servizio HTTP minimale con healthcheck reale su loopback IPv6.
+# Derivato da stacks/_template/compose.yml; nessuna porta host e nessun
+# reverse proxy: il container risponde sul proprio IPv6 statico edge
+# (placeholder RFC 3849) tramite l'host Docker router e il router upstream.
 # ==================================================================
 
 name: whoami
 
 services:
   whoami:
-    # Tag immutabile e verificabile; mai tag flottanti.
-    image: traefik/whoami:v1.10.3
-
-    # Immagine scratch eseguita con UID/GID non privilegiati.
+    # Immagine pinnata, contiene sh/wget/httpd per healthcheck reale.
+    image: alpine:3.20.3
     user: "65534:65534"
-
-    # Porta non privilegiata: con cap_drop: ALL il bind su porta <1024
-    # fallirebbe. whoami ascolta su tutte le interfacce del container.
     command:
-      - "--port=8080"
-      - "--name=whoami"
+      - sh
+      - -c
+      - |
+        printf 'ok\n' > /tmp/index.html
+        exec httpd -f -p 8080 -h /tmp
 
-    # --- Mandatory hardening: do not remove -------------------------
+    # --- Mandatory hardening -----------------------------------------
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -40,17 +34,18 @@ services:
 
     restart: unless-stopped
 
-    # Nessun segreto richiesto dal pilota. Il file resta opzionale per
-    # consentire la validazione anche senza secrets montati.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    mem_limit: 128m
+    pids_limit: 128
+
     env_file:
       - path: /etc/organic-server/secrets/whoami.env
         required: false
 
-    # Solo edge routed: indirizzo IPv6 deterministico nel range degli edge
-    # services (::20), registrato in .ai/CONTEXT.md e raggiungibile
-    # direttamente via routing IPv6 (gateway_mode_ipv6: routed), senza
-    # pubblicare porte sull'host. Nessun IPv4: default_stack ipv6-only senza
-    # eccezione dual-stack approvata.
     networks:
       edge:
         ipv6_address: "2001:db8:20::20"
@@ -58,13 +53,12 @@ services:
     expose:
       - "8080"
 
-    # traefik/whoami è un'immagine scratch: non contiene shell, curl o
-    # wget, quindi un healthcheck exec fallirebbe sempre. L'endpoint
-    # /health viene interrogato dall'esterno su IPv6 (.ai/RUNBOOK.md);
-    # il controllo Docker è disabilitato esplicitamente invece di
-    # dichiarare un test che non può essere eseguito.
     healthcheck:
-      disable: true
+      test: ["CMD-SHELL", "wget -q -O /dev/null 'http://[::1]:8080/' || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
 
 networks:
   edge:

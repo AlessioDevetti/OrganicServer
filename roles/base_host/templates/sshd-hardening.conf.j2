@@ -1,0 +1,15 @@
+# OrganicServer — hardening SSH gestito da Ansible (non modificare a mano).
+Port {{ organic_ssh_port }}
+PermitRootLogin {{ organic_sshd_permit_root_login }}
+PubkeyAuthentication yes
+PasswordAuthentication {{ 'yes' if organic_sshd_password_authentication else 'no' }}
+KbdInteractiveAuthentication no
+PermitEmptyPasswords no
+X11Forwarding no
+MaxAuthTries 4
+LoginGraceTime 30
+ClientAliveInterval 300
+ClientAliveCountMax 2
+{% if organic_sshd_allow_users | length > 0 %}
+AllowUsers {{ organic_sshd_allow_users | join(' ') }}
+{% endif %}

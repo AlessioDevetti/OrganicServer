@@ -1,0 +1,99 @@
+---
+- name: Drift check read-only rispetto a main e stato runtime
+  hosts: organic_servers
+  become: true
+  gather_facts: false
+  vars:
+    drift_repo_root: "{{ organic_repo_root | default(playbook_dir ~ '/..') }}"
+    drift_base: "{{ base_ref | default('main') }}"
+    drift_state_file: "{{ organic_state_file | default('/var/lib/organic-server/deployed-state') }}"
+  tasks:
+    - name: Working tree pulito sui path applicati
+      ansible.builtin.command:
+        argv: [git, -C, "{{ drift_repo_root }}", status, --porcelain, --untracked-files=all, --, stacks, roles, playbooks, inventory, ansible.cfg, requirements.yml, network-policy.yml, tools, .gitea]
+      register: drift_git_status
+      changed_when: false
+      check_mode: false
+    - name: Assert nessuna modifica locale/untracked
+      ansible.builtin.assert:
+        that:
+          - drift_git_status.stdout | trim == ''
+        fail_msg: "DRIFT locale nei path applicati"
+
+    - name: HEAD allineato al branch base sui path applicati
+      ansible.builtin.command:
+        argv: [git, -C, "{{ drift_repo_root }}", diff, --quiet, "{{ drift_base }}", HEAD, --, stacks, roles, playbooks, inventory, ansible.cfg, requirements.yml, network-policy.yml, tools, .gitea]
+      register: drift_git_diff
+      changed_when: false
+      check_mode: false
+      failed_when: false
+    - name: Assert HEAD allineato al base
+      ansible.builtin.assert:
+        that:
+          - drift_git_diff.rc == 0
+        fail_msg: "DRIFT: HEAD non allineato a {{ drift_base }} sui path applicati"
+
+    - name: Leggi stato deploy
+      ansible.builtin.slurp:
+        src: "{{ drift_state_file }}"
+      register: drift_state_raw
+      failed_when: false
+    - name: SHA base atteso
+      ansible.builtin.command:
+        argv: [git, -C, "{{ drift_repo_root }}", rev-parse, "{{ drift_base }}"]
+      register: drift_base_sha
+      changed_when: false
+      check_mode: false
+    - name: Assert state file allineato a base
+      ansible.builtin.assert:
+        that:
+          - drift_state_raw.content is defined
+          - (drift_state_raw.content | default('') | b64decode | regex_findall('(?m)^sha=(.+)$') | first | default('')) == (drift_base_sha.stdout | trim)
+        fail_msg: "DRIFT: state file deploy assente o sha diverso da {{ drift_base }}"
+
+    - name: Verifica forwarding IPv6 e rete edge (read-only)
+      ansible.builtin.command:
+        argv: [sysctl, -n, net.ipv6.conf.all.forwarding]
+      register: drift_forwarding
+      changed_when: false
+      check_mode: false
+    - name: Assert forwarding IPv6 = 1
+      ansible.builtin.assert:
+        that:
+          - drift_forwarding.stdout | trim == '1'
+        fail_msg: "DRIFT: net.ipv6.conf.all.forwarding non e' 1"
+
+    - name: Ispeziona rete edge (read-only)
+      ansible.builtin.command:
+        argv: [docker, network, inspect, edge, "--format", "{{ '{{.EnableIPv4}} {{.EnableIPv6}} {{json .Options}}' }}"]
+      register: drift_edge_net
+      changed_when: false
+      check_mode: false
+      failed_when: false
+    - name: Assert edge IPv6-only routed
+      ansible.builtin.assert:
+        that:
+          - drift_edge_net.rc == 0
+          - "'false' in drift_edge_net.stdout"
+          - "'true' in drift_edge_net.stdout"
+          - "'routed' in drift_edge_net.stdout"
+        fail_msg: "DRIFT: rete edge non IPv6-only routed o assente"
+
+    - name: Ispeziona rete internal (read-only)
+      ansible.builtin.command:
+        argv: [docker, network, inspect, internal, "--format", "{{ '{{.EnableIPv4}} {{.EnableIPv6}} {{.Internal}}' }}"]
+      register: drift_internal_net
+      changed_when: false
+      check_mode: false
+      failed_when: false
+    - name: Assert internal IPv6-only isolata
+      ansible.builtin.assert:
+        that:
+          - drift_internal_net.rc == 0
+          - "'false' in drift_internal_net.stdout"
+          - "'true' in drift_internal_net.stdout"
+        fail_msg: "DRIFT: rete internal non IPv6-only isolata o assente"
+
+    - name: Esito drift
+      ansible.builtin.debug:
+        msg: "DRIFT OK: repo, state file, forwarding IPv6 e reti edge/internal coerenti"

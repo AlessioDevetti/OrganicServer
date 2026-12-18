@@ -1,0 +1,10 @@
+---
+# Copiare in inventory/group_vars/all/vault.yml e cifrare con:
+#   ansible-vault encrypt inventory/group_vars/all/vault.yml
+# Il file vault.yml è ignorato da Git; il vault password file resta fuori repo
+# (es. ~/.config/organic/vault-pass, 0600). In alternativa usare i secret CI.
+gitea_runner_registration_token: "<vault-registration-token>"
+notify_webhook_url: ""
+telegram_bot_token: ""
+telegram_chat_id: ""
+notify_mail_to: ""

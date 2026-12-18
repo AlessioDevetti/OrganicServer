@@ -1,0 +1,43 @@
+[Unit]
+Description=OrganicServer daily agent run (GitOps proposal, read-only checks + PR Gitea)
+Documentation=file://{{ organic_repo_root }}/README.md
+Wants=network-online.target
+After=network-online.target docker.service
+# Exit code diverso da zero = unit failed; heartbeat/alert esterno e Gitea notificano.
+# Nessuno script Bash operativo: il lock e' di flock, il run e' playbooks/agent_run.yml.
+
+[Service]
+Type=oneshot
+User={{ organic_agent_user }}
+Group={{ organic_agent_user }}
+WorkingDirectory={{ organic_repo_root }}
+EnvironmentFile=-{{ organic_agent_env_file }}
+Environment=HOME={{ organic_runtime_dir }}
+Environment=ANSIBLE_LOCAL_TEMP={{ organic_runtime_dir }}/.ansible-tmp
+Environment=ANSIBLE_REMOTE_TEMP={{ organic_runtime_dir }}/.ansible-tmp
+TimeoutStartSec={{ organic_agent_timeout | int + 120 }}
+TimeoutStopSec=60
+KillMode=mixed
+KillSignal=SIGTERM
+ExecStart=/usr/bin/flock -n --conflict-exit-code 0 {{ organic_agent_lock_file }} {{ organic_ansible_playbook_bin }} -i localhost, -c local {{ organic_repo_root }}/playbooks/agent_run.yml
+
+# --- Hardening --------------------------------------------------------
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+RestrictSUIDSGID=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+UMask=0077
+ReadWritePaths=/var/lib/organic-server

@@ -1,5 +1,4 @@
 # manifests/
 
-Asset dichiarativi già presenti nel repository (compose file, unit systemd).
-
-I nuovi stack Compose vanno creati in `stacks/`; la migrazione degli asset esistenti richiede un task dedicato in `.ai/QUEUE.md`.
+Directory legacy vuota. Gli asset dichiarativi vivono in `stacks/` (Compose),
+`roles/` e `playbooks/` (Ansible). Nessun nuovo file va aggiunto qui.

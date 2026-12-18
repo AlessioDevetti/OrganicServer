@@ -1,0 +1,18 @@
+---
+# Gitea esistente (parametrizzata via inventory/Vault). Gitea sullo stesso host
+# è opt-in Tier 3 e disabilitato di default per evitare dipendenza circolare
+# runner/forge.
+gitea_url: "https://git.example.com"
+gitops_runner_enabled: false
+gitops_runner_name: organic-deploy
+gitops_runner_labels:
+  - organic-deploy
+gitops_runner_capacity: 1
+gitops_runner_image: "gitea/act_runner:0.6.1"
+gitops_runner_data_dir: /var/lib/organic-server/runner
+gitea_enabled: false
+gitea_image: "gitea/gitea:28.4.0-rootless"
+gitea_http_port: 3000
+gitea_ssh_port: 2222
+gitea_ipv6_address: "2001:db8:20::30"
+gitea_data_dir: /var/lib/organic-server/gitea

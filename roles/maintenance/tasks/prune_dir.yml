@@ -1,0 +1,37 @@
+---
+- name: File runtime più vecchi di {{ organic_runtime_retention_days }} giorni in {{ runtime_subdir }}
+  ansible.builtin.find:
+    paths: "{{ organic_runtime_dir }}/{{ runtime_subdir }}"
+    recurse: false
+    file_type: file
+    age: "{{ organic_runtime_retention_days }}d"
+    age_stamp: mtime
+  register: maintenance_old
+
+- name: Elimina file runtime scaduti in {{ runtime_subdir }}
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ maintenance_old.files }}"
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Inventario file runtime in {{ runtime_subdir }}
+  ansible.builtin.find:
+    paths: "{{ organic_runtime_dir }}/{{ runtime_subdir }}"
+    recurse: false
+    file_type: file
+  register: maintenance_all
+
+- name: Calcola file in eccesso oltre {{ organic_runtime_max_files }} in {{ runtime_subdir }}
+  ansible.builtin.set_fact:
+    maintenance_excess_count: "{{ [0, (maintenance_all.files | length) - (organic_runtime_max_files | int)] | max }}"
+    maintenance_sorted: "{{ maintenance_all.files | sort(attribute='mtime') | list }}"
+
+- name: Elimina file runtime più vecchi oltre il limite numerico in {{ runtime_subdir }}
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ maintenance_sorted[: maintenance_excess_count | int] }}"
+  loop_control:
+    label: "{{ item.path }}"

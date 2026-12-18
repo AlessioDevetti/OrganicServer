@@ -1,0 +1,64 @@
+---
+- name: Verifica prerequisiti docker_stack
+  ansible.builtin.assert:
+    that:
+      - docker_stack_repo_root is string
+      - "'/stacks' is not in docker_stack_repo_root"
+      - docker_stack_state_dir not in ['', '/', '.']
+    fail_msg: "Path repository/state non validi per docker_stack"
+
+- name: Normalizza target_stacks (lista o stringa CSV)
+  ansible.builtin.set_fact:
+    docker_stack_targets_defined: "{{ target_stacks is defined }}"
+    docker_stack_target_list: >-
+      {{ (target_stacks.split(',') | map('trim') | reject('equalto', '') | list)
+         if (target_stacks is defined and target_stacks is string)
+         else (target_stacks | default([])) }}
+
+- name: Directory stato Compose
+  ansible.builtin.file:
+    path: "{{ docker_stack_state_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: File ambiente Compose (subnet IPv6-only parametrizzate)
+  ansible.builtin.template:
+    src: compose.env.j2
+    dest: "{{ docker_stack_env_file }}"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Gestione reti condivise IPv6-only (stacks/_network)
+  community.docker.docker_compose_v2:
+    project_src: "{{ docker_stack_repo_root }}/stacks/_network"
+    files:
+      - compose.yml
+    state: present
+    env_files:
+      - "{{ docker_stack_env_file }}"
+    pull: "{{ docker_stack_pull }}"
+    remove_orphans: true
+    remove_volumes: false
+    wait: false
+  register: docker_stack_network_result
+
+- name: Deploy stack dichiarativi presenti
+  ansible.builtin.include_tasks: deploy_stack.yml
+  loop: "{{ docker_stack_stacks }}"
+  loop_control:
+    loop_var: stack_item
+  when:
+    - (stack_item.state | default('present')) == 'present'
+    - (stack_item.name | default(stack_item)) not in ['_network', '_template']
+    - (stack_item.name | default(stack_item)) not in ['', '/', '.']
+    - (not (docker_stack_targets_defined | bool)) or (stack_item.name | default(stack_item)) in docker_stack_target_list
+
+- name: Rimozione container di stack absent (volumi intatti)
+  ansible.builtin.include_tasks: absent_stack.yml
+  loop: "{{ docker_stack_absent_effective }}"
+  loop_control:
+    loop_var: absent_item
+  when: (absent_item.name | default(absent_item)) not in ['', '/', '.']

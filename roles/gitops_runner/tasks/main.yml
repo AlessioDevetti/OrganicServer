@@ -1,0 +1,70 @@
+---
+- name: Verifica prerequisiti gitops_runner
+  ansible.builtin.assert:
+    that:
+      - gitea_image is match('^[^\\s]+:[^\\s]+$')
+      - gitops_runner_image is match('^[^\\s]+:[^\\s]+$')
+      - gitea_ssh_port | int > 0
+      - gitea_ssh_port | int < 65536
+    fail_msg: "Immagini pinnate e porta SSH Gitea valida sono obbligatorie"
+
+- name: Setup runner opzionale verso Gitea esistente
+  when: gitops_runner_enabled | bool
+  block:
+    - name: Verifica token registrazione runner fornito via Vault/CI
+      ansible.builtin.assert:
+        that:
+          - gitea_url is match('^https?://')
+          - gitea_runner_registration_token | default('') | length > 0
+        fail_msg: "gitops_runner_enabled richiede gitea_url e gitea_runner_registration_token (Vault/CI)"
+      no_log: true
+
+    - name: Directory dati runner
+      ansible.builtin.file:
+        path: "{{ gitops_runner_data_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0750"
+
+    - name: Configurazione act_runner (labels/capacity)
+      ansible.builtin.template:
+        src: act-runner-config.yml.j2
+        dest: "{{ gitops_runner_config_file }}"
+        owner: root
+        group: root
+        mode: "0640"
+        validate: "/usr/bin/python3 -c 'import sys,yaml; yaml.safe_load(open(sys.argv[1]))' %s"
+
+    - name: Ambiente runner con token (0600, no_log)
+      ansible.builtin.template:
+        src: act-runner.env.j2
+        dest: "{{ gitops_runner_env_file }}"
+        owner: root
+        group: root
+        mode: "0600"
+      no_log: true
+
+    - name: Compose runner isolato organic-deploy
+      ansible.builtin.template:
+        src: act-runner-compose.yml.j2
+        dest: "{{ gitops_runner_data_dir }}/compose.yml"
+        owner: root
+        group: root
+        mode: "0640"
+        validate: "/usr/bin/python3 -c 'import sys,yaml; yaml.safe_load(open(sys.argv[1]))' %s"
+
+    - name: Avvia/aggiorna container act_runner
+      community.docker.docker_compose_v2:
+        project_src: "{{ gitops_runner_data_dir }}"
+        files:
+          - compose.yml
+        state: present
+        pull: policy
+        remove_orphans: true
+        remove_volumes: false
+        wait: false
+
+- name: Gitea opt-in su host greenfield (Tier 3, non nel deploy automatico)
+  ansible.builtin.include_tasks: gitea.yml
+  when: gitea_enabled | bool

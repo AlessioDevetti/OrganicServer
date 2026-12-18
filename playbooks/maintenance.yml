@@ -1,0 +1,7 @@
+---
+- name: Manutenzione controllata retention runtime e report disco
+  hosts: organic_servers
+  become: true
+  gather_facts: false
+  roles:
+    - maintenance

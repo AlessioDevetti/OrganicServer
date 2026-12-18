@@ -1,0 +1,69 @@
+name: maintenance
+
+# Controlli schedulati: scadenze policy, drift read-only, retention/report disco.
+on:
+  schedule:
+    - cron: "30 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  policy-expiry:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: main
+      - name: Installa Python/PyYAML
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq python3-yaml
+      - name: Check scadenze review_after
+        run: |
+          set -euo pipefail
+          git fetch origin main:refs/remotes/origin/main
+          python3 tools/validate_repo.py expiry --base origin/main
+
+  drift-maintenance:
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, linux, organic-deploy]
+    environment: production
+    concurrency:
+      group: maintenance-production
+      cancel-in-progress: false
+    env:
+      ORGANIC_ANSIBLE_INVENTORY: /etc/organic-server/ansible/hosts.yml
+      ORGANIC_VAULT_PASSWORD_FILE: /etc/organic-server/ansible/.vault-pass
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: main
+      - name: Installa collection Ansible pinnate
+        run: |
+          set -euo pipefail
+          ansible-galaxy collection install -r requirements.yml
+      - name: Drift check read-only
+        run: |
+          set -euo pipefail
+          test -f "${ORGANIC_ANSIBLE_INVENTORY}"
+          vault_args=()
+          if [ -f "${ORGANIC_VAULT_PASSWORD_FILE}" ]; then
+            vault_args=(--vault-password-file "${ORGANIC_VAULT_PASSWORD_FILE}")
+          fi
+          ansible-playbook -i "${ORGANIC_ANSIBLE_INVENTORY}" "${vault_args[@]}" \
+            playbooks/drift.yml -e base_ref=origin/main
+      - name: Manutenzione retention e report disco
+        run: |
+          set -euo pipefail
+          vault_args=()
+          if [ -f "${ORGANIC_VAULT_PASSWORD_FILE}" ]; then
+            vault_args=(--vault-password-file "${ORGANIC_VAULT_PASSWORD_FILE}")
+          fi
+          ansible-playbook -i "${ORGANIC_ANSIBLE_INVENTORY}" "${vault_args[@]}" \
+            playbooks/maintenance.yml

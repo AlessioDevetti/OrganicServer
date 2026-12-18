@@ -1,0 +1,50 @@
+---
+- name: Verifica configurazione retention runtime
+  ansible.builtin.assert:
+    that:
+      - organic_runtime_dir not in ['', '/', '.']
+      - organic_runtime_dir is string
+      - organic_runtime_retention_days | int > 0
+      - organic_runtime_max_files | int > 0
+    fail_msg: "Configurazione retention runtime non sicura"
+
+- name: Directory runtime presenti
+  ansible.builtin.file:
+    path: "{{ organic_runtime_dir }}/{{ runtime_subdir }}"
+    state: directory
+    owner: "{{ organic_agent_user | default('organic-agent') if (maintenance_manage_owner | default(true)) else omit }}"
+    group: "{{ organic_agent_user | default('organic-agent') if (maintenance_manage_owner | default(true)) else omit }}"
+    mode: "0700"
+  loop:
+    - snapshots
+    - reports
+    - drafts
+  loop_control:
+    loop_var: runtime_subdir
+
+- name: Applica retention per directory runtime
+  ansible.builtin.include_tasks: prune_dir.yml
+  loop:
+    - snapshots
+    - reports
+    - drafts
+  loop_control:
+    loop_var: runtime_subdir
+
+- name: Report spazio disco (sola lettura)
+  ansible.builtin.command:
+    argv:
+      - df
+      - -Pk
+      - "{{ item }}"
+  loop:
+    - /
+    - /var/lib/docker
+  register: maintenance_df
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Mostra report spazio disco
+  ansible.builtin.debug:
+    msg: "{{ maintenance_df.results | map(attribute='stdout') | list }}"

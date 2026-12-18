@@ -1,0 +1,10 @@
+---
+# Ciclo di vita dichiarativo degli stack gestiti da roles/docker_stack.
+# state: present | absent. _network e _template non vanno elencati qui.
+organic_stacks:
+  - name: whoami
+    state: present
+# Stack rimossi dal repository ma ancora presenti sul runtime: state absent
+# rimuove i container senza toccare i volumi (`down` senza -v).
+organic_stacks_absent: []
+organic_stack_health_timeout: 90

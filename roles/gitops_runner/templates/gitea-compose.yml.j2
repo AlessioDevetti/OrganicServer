@@ -1,0 +1,51 @@
+name: organic-gitea
+
+# OPT-IN Tier 3 (gitea_enabled: true): non gestito da organic_stacks/deploy automatico.
+# Rischio dipendenza circolare se ospitato sullo stesso host del runner.
+services:
+  gitea:
+    image: {{ gitea_image }}
+    restart: unless-stopped
+    user: "1000:1000"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,nosuid,size=64m
+      - /run:noexec,nosuid,size=16m
+    environment:
+      GITEA__server__ROOT_URL: "{{ gitea_url }}"
+      GITEA__server__SSH_PORT: "{{ gitea_ssh_port }}"
+      GITEA__server__HTTP_PORT: "{{ gitea_http_port }}"
+      GITEA__server__SSH_LISTEN_PORT: "2222"
+    networks:
+      edge:
+        ipv6_address: "{{ gitea_ipv6_address }}"
+    expose:
+      - "{{ gitea_http_port }}"
+    ports:
+      # Porta SSH Git dedicata, binding IPv6 esplicito.
+      - "[::]:{{ gitea_ssh_port }}:2222/tcp"
+    volumes:
+      - {{ gitea_data_dir }}/data:/var/lib/gitea:rw
+      - {{ gitea_data_dir }}/config:/etc/gitea:rw
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    mem_limit: 512m
+    pids_limit: 256
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://[::1]:{{ gitea_http_port }}/api/healthz || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+networks:
+  edge:
+    external: true
+    name: edge

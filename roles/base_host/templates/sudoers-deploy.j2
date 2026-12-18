@@ -1,0 +1,3 @@
+# OrganicServer — solo l'utente deploy/runner può elevarsi per Ansible.
+# L'utente {{ organic_agent_user }} NON deve avere alcuna regola sudoers.
+{{ organic_deploy_user }} ALL=(ALL) NOPASSWD: ALL

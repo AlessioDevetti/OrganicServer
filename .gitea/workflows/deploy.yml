@@ -1,0 +1,64 @@
+name: deploy
+
+# Deploy automatico SOLO su push/merge in main. Runner isolato organic-deploy
+# (unico utente con Docker/sudo), mai l'agente AI.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      before_sha:
+        description: "Commit di partenza opzionale (default: state file / HEAD^)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, linux, organic-deploy]
+    environment: production
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    env:
+      ORGANIC_ANSIBLE_INVENTORY: /etc/organic-server/ansible/hosts.yml
+      ORGANIC_VAULT_PASSWORD_FILE: /etc/organic-server/ansible/.vault-pass
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Verifica branch protetto main
+        run: |
+          set -euo pipefail
+          test "${GITHUB_REF}" = "refs/heads/main"
+          git fetch origin main
+          git checkout -B main origin/main
+
+      - name: Installa collection Ansible pinnate
+        run: |
+          set -euo pipefail
+          ansible-galaxy collection install -r requirements.yml
+
+      - name: Deploy stack modificati tramite Ansible (solo main)
+        env:
+          BEFORE_SHA: ${{ inputs.before_sha || github.event.before }}
+          AFTER_SHA: ${{ github.sha }}
+          ORGANIC_REPO_ROOT: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          test -f "${ORGANIC_ANSIBLE_INVENTORY}"
+          vault_args=()
+          if [ -f "${ORGANIC_VAULT_PASSWORD_FILE}" ]; then
+            vault_args=(--vault-password-file "${ORGANIC_VAULT_PASSWORD_FILE}")
+          fi
+          ansible-playbook -i "${ORGANIC_ANSIBLE_INVENTORY}" "${vault_args[@]}" \
+            playbooks/deploy.yml \
+            -e before_sha="${BEFORE_SHA:-}" \
+            -e after_sha="${AFTER_SHA}" \
+            -e organic_repo_root="${ORGANIC_REPO_ROOT}"

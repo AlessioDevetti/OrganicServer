@@ -54,6 +54,15 @@ services:
 
     restart: unless-stopped
 
+    # Limiti log e risorse (default hardened, non rimuovere senza motivo).
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    mem_limit: 128m
+    pids_limit: 128
+
     # Secrets and non-sensitive runtime settings live outside the repo.
     # required: false keeps `docker compose config` usable on machines
     # where the secrets directory is not mounted yet.

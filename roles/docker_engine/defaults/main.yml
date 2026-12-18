@@ -1,0 +1,19 @@
+---
+docker_apt_repo_url: "https://download.docker.com/linux/debian"
+docker_apt_key_url: "https://download.docker.com/linux/debian/gpg"
+docker_apt_keyring: /etc/apt/keyrings/docker.asc
+docker_apt_packages:
+  - docker-ce
+  - docker-ce-cli
+  - containerd.io
+  - docker-compose-plugin
+docker_ipv6: true
+docker_ip6tables: true
+docker_ip_forward: true
+docker_fixed_cidr_v6: "2001:db8:10::/64"
+docker_log_driver: json-file
+docker_log_max_size: "10m"
+docker_log_max_file: "3"
+docker_live_restore: true
+docker_no_new_privileges: true
+docker_experimental: false

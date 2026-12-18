@@ -1,0 +1,286 @@
+---
+- name: Deploy selettivo stack su main con rollback configurazione
+  hosts: organic_servers
+  become: true
+  gather_facts: true
+  vars:
+    deploy_repo_root: "{{ organic_repo_root | default(playbook_dir ~ '/..') }}"
+    deploy_state_file: "{{ organic_state_file | default('/var/lib/organic-server/deployed-state') }}"
+  pre_tasks:
+    - name: Calcola before/after da extra vars, ambiente o fallback
+      ansible.builtin.set_fact:
+        deploy_after: >-
+          {{ after_sha | default(lookup('env', 'AFTER_SHA') | default(lookup('env', 'GITHUB_SHA') | default('HEAD', true), true), true) }}
+        deploy_before_input: >-
+          {{ before_sha | default(lookup('env', 'BEFORE_SHA') | default(lookup('env', 'GITHUB_EVENT_BEFORE') | default('', true), true), true) }}
+
+    - name: Verifica commit target
+      ansible.builtin.command:
+        argv: [git, -C, "{{ deploy_repo_root }}", rev-parse, --verify, "{{ deploy_after }}^{commit}"]
+      changed_when: false
+      check_mode: false
+      register: deploy_after_check
+      failed_when: deploy_after_check.rc != 0
+
+    - name: Risolvi SHA completo after
+      ansible.builtin.set_fact:
+        deploy_after_full: "{{ deploy_after_check.stdout | trim }}"
+
+    - name: Leggi sha deployato dallo state file
+      ansible.builtin.slurp:
+        src: "{{ deploy_state_file }}"
+      register: deploy_state_raw
+      failed_when: false
+
+    - name: Calcola before_sha dal OLD state file o fallback AFTER^
+      ansible.builtin.set_fact:
+        deploy_before_stored: >-
+          {{ (deploy_state_raw.content | default('') | b64decode | regex_findall('(?m)^sha=(.+)$') | first | default('')) }}
+      when: deploy_before_input | default('') | length == 0
+
+    - name: Verifica before_sha candidato
+      ansible.builtin.command:
+        argv: [git, -C, "{{ deploy_repo_root }}", rev-parse, --verify, "{{ deploy_before_stored | default('') }}^{commit}"]
+      changed_when: false
+      check_mode: false
+      register: deploy_before_stored_check
+      failed_when: false
+      when: deploy_before_input | default('') | length == 0 and deploy_before_stored | default('') | length > 0
+
+    - name: Fallback before_sha a AFTER^
+      ansible.builtin.command:
+        argv: [git, -C, "{{ deploy_repo_root }}", rev-parse, --verify, "{{ deploy_after }}^"]
+      changed_when: false
+      check_mode: false
+      register: deploy_before_parent_check
+      failed_when: false
+      when: deploy_before_input | default('') | length == 0 and (deploy_before_stored_check.rc | default(1)) != 0
+
+    - name: Determina before_sha finale
+      ansible.builtin.set_fact:
+        deploy_before: >-
+          {{ deploy_before_input if (deploy_before_input | default('') | length > 0)
+             else (deploy_before_stored if (deploy_before_stored_check.rc | default(1)) == 0
+             else (deploy_before_parent_check.stdout | default('') | trim)) }}
+
+    - name: Verifica commit before
+      ansible.builtin.command:
+        argv: [git, -C, "{{ deploy_repo_root }}", rev-parse, --verify, "{{ deploy_before }}^{commit}"]
+      changed_when: false
+      check_mode: false
+      register: deploy_before_check
+      failed_when: deploy_before_check.rc != 0
+
+    - name: Risolvi SHA completo before
+      ansible.builtin.set_fact:
+        deploy_before_full: "{{ deploy_before_check.stdout | trim }}"
+
+    - name: Verifica target appartiene a main (branch protetto)
+      ansible.builtin.command:
+        argv: [git, -C, "{{ deploy_repo_root }}", merge-base, --is-ancestor, "{{ deploy_after_full }}", main]
+      changed_when: false
+      check_mode: false
+      register: deploy_main_check
+      failed_when: false
+      when: not (deploy_skip_main_check | default(false) | bool)
+
+    - name: Assert target su main
+      ansible.builtin.assert:
+        that:
+          - (deploy_skip_main_check | default(false) | bool) or deploy_main_check.rc == 0
+        fail_msg: "Deploy consentito solo per commit appartenenti a main"
+
+    - name: Working tree pulito
+      ansible.builtin.command:
+        argv: [git, -C, "{{ deploy_repo_root }}", status, --porcelain, --untracked-files=no]
+      changed_when: false
+      check_mode: false
+      register: deploy_git_status
+    - name: Assert working tree pulito
+      ansible.builtin.assert:
+        that:
+          - deploy_git_status.stdout | trim == ''
+        fail_msg: "Working tree non pulito: deploy interrotto"
+
+    - name: Pre-check spazio disco
+      ansible.builtin.command:
+        argv: [df, -Pk, "{{ item }}"]
+      loop:
+        - /
+        - /var/lib/docker
+      register: deploy_disk
+      changed_when: false
+      check_mode: false
+      failed_when: false
+    - name: Assert spazio disco sufficiente
+      ansible.builtin.assert:
+        that:
+          - (item.stdout_lines[1].split()[3] | int) >= (organic_min_free_mb | default(1024) | int) * 1024
+          - (item.stdout_lines[1].split()[4] | replace('%', '') | int) < (organic_max_disk_used_pct | default(90) | int)
+        fail_msg: "Spazio disco insufficiente o oltre soglia"
+      loop: "{{ deploy_disk.results | selectattr('rc', 'equalto', 0) | list }}"
+
+    - name: Pre-check lock apt/dpkg
+      ansible.builtin.command:
+        argv: [fuser, "{{ item }}"]
+      loop:
+        - /var/lib/dpkg/lock-frontend
+        - /var/lib/dpkg/lock
+        - /var/lib/apt/lists/lock
+        - /var/cache/apt/archives/lock
+      register: deploy_apt_locks
+      changed_when: false
+      check_mode: false
+      failed_when: false
+    - name: Assert nessun lock apt/dpkg attivo
+      ansible.builtin.assert:
+        that:
+          - item.rc != 0
+        fail_msg: "Lock apt/dpkg attivo su {{ item.item }}"
+      loop: "{{ deploy_apt_locks.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Stack modificati tra before e after
+      ansible.builtin.command:
+        argv: [git, -C, "{{ deploy_repo_root }}", diff, --name-only, "{{ deploy_before_full }}", "{{ deploy_after_full }}", --, stacks/]
+      register: deploy_diff
+      changed_when: false
+      check_mode: false
+    - name: Calcola elenco stack modificati (esclusi _network/_template)
+      ansible.builtin.set_fact:
+        deploy_changed_stacks: >-
+          {{ deploy_diff.stdout_lines
+             | select('match', '^stacks/[^/_][^/]*/')
+             | map('regex_replace', '^stacks/([^/]+)/.*$', '\\1')
+             | unique | sort | list }}
+
+    - name: Verifica presenza stack in after
+      ansible.builtin.command:
+        argv: [git, -C, "{{ deploy_repo_root }}", cat-file, -e, "{{ deploy_after_full }}:stacks/{{ item }}/compose.yml"]
+      loop: "{{ deploy_changed_stacks }}"
+      register: deploy_stack_exists
+      changed_when: false
+      check_mode: false
+      failed_when: false
+    - name: Calcola stack presenti e rimossi
+      ansible.builtin.set_fact:
+        deploy_removed_stacks: "{{ deploy_stack_exists.results | selectattr('rc', 'ne', 0) | map(attribute='item') | list }}"
+        deploy_present_stacks: "{{ deploy_stack_exists.results | selectattr('rc', 'equalto', 0) | map(attribute='item') | list }}"
+
+  tasks:
+    - name: Deploy con rollback configurazione in caso di errore
+      when: deploy_changed_stacks | length > 0
+      block:
+        - name: Applica stack modificati tramite ruolo docker_stack
+          ansible.builtin.include_role:
+            name: docker_stack
+          vars:
+            target_stacks: "{{ deploy_present_stacks }}"
+            docker_stack_absent_effective: "{{ (organic_stacks_absent | default([])) + deploy_removed_stacks }}"
+
+        - name: Registra stato deploy per drift check
+          ansible.builtin.copy:
+            dest: "{{ deploy_state_file }}"
+            owner: root
+            group: root
+            mode: "0644"
+            content: |
+              sha={{ deploy_after_full }}
+              deployed_at={{ lookup('pipe', 'date -u +%Y-%m-%dT%H:%M:%SZ') }}
+              stacks={{ deploy_changed_stacks | join(',') }}
+      rescue:
+        - name: Registra motivo rollback
+          ansible.builtin.set_fact:
+            deploy_rollback_reason: "{{ ansible_failed_task.name | default('errore deploy') }}"
+
+        - name: Directory temporanea rollback configurazione
+          ansible.builtin.tempfile:
+            state: directory
+            suffix: organic-rollback
+          register: deploy_rollback_dir
+
+        - name: Verifica stack esistenti in before
+          ansible.builtin.command:
+            argv: [git, -C, "{{ deploy_repo_root }}", cat-file, -e, "{{ deploy_before_full }}:stacks/{{ item }}/compose.yml"]
+          loop: "{{ deploy_changed_stacks }}"
+          register: deploy_rollback_exists
+          changed_when: false
+          check_mode: false
+          failed_when: false
+
+        - name: Esporta stack modificati al commit before
+          ansible.builtin.command:
+            argv: [git, -C, "{{ deploy_repo_root }}", archive, --format=tar, "-o", "{{ deploy_rollback_dir.path }}/{{ item.item }}.tar", "{{ deploy_before_full }}", "stacks/{{ item.item }}"]
+          loop: "{{ deploy_rollback_exists.results | selectattr('rc', 'equalto', 0) | list }}"
+          loop_control:
+            label: "{{ item.item }}"
+          changed_when: false
+          check_mode: false
+
+        - name: Estrai stack al commit before
+          ansible.builtin.unarchive:
+            src: "{{ deploy_rollback_dir.path }}/{{ item.item }}.tar"
+            dest: "{{ deploy_rollback_dir.path }}"
+            remote_src: true
+          loop: "{{ deploy_rollback_exists.results | selectattr('rc', 'equalto', 0) | list }}"
+          loop_control:
+            label: "{{ item.item }}"
+          when: not ansible_check_mode
+
+        - name: Ripristina stack esistenti al commit before (senza volumi)
+          community.docker.docker_compose_v2:
+            project_src: "{{ deploy_rollback_dir.path }}/stacks/{{ item.item }}"
+            files:
+              - compose.yml
+            state: present
+            env_files:
+              - "{{ docker_stack_env_file | default((organic_compose_dir | default('/var/lib/organic-server/compose')) ~ '/organic-compose.env') }}"
+            pull: policy
+            remove_orphans: true
+            remove_volumes: false
+            wait: true
+            wait_timeout: 60
+          loop: "{{ deploy_rollback_exists.results | selectattr('rc', 'equalto', 0) | list }}"
+          loop_control:
+            label: "{{ item.item }}"
+          failed_when: false
+          when: not ansible_check_mode
+
+        - name: Rimuovi container dei nuovi stack (volumi intatti)
+          ansible.builtin.include_role:
+            name: docker_stack
+            tasks_from: absent_stack.yml
+          vars:
+            absent_item: "{{ rollback_stack.item }}"
+            docker_stack_absent_effective: "{{ deploy_removed_stacks }}"
+          loop: "{{ deploy_rollback_exists.results | selectattr('rc', 'ne', 0) | list }}"
+          loop_control:
+            loop_var: rollback_stack
+            label: "{{ rollback_stack.item }}"
+          when: not ansible_check_mode
+
+        - name: Pulisci directory temporanea rollback
+          ansible.builtin.file:
+            path: "{{ deploy_rollback_dir.path }}"
+            state: absent
+          when: not ansible_check_mode
+
+        - name: Fallisci deploy notificando il workflow Gitea
+          ansible.builtin.fail:
+            msg: >-
+              Deploy fallito ({{ deploy_rollback_reason }}): rollback configurazione a
+              {{ deploy_before_full }} eseguito. Volumi/migrazioni DB non ripristinati;
+              verificare backup stateful. Notifica gestita nativamente da Gitea.
+
+    - name: Aggiorna state file se nessuno stack modificato
+      ansible.builtin.copy:
+        dest: "{{ deploy_state_file }}"
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          sha={{ deploy_after_full }}
+          deployed_at={{ lookup('pipe', 'date -u +%Y-%m-%dT%H:%M:%SZ') }}
+          stacks=
+      when: deploy_changed_stacks | length == 0

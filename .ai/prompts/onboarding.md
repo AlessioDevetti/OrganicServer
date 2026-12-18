@@ -1,73 +1,68 @@
-# Playbook — Onboarding locale (una tantum, non caricato alle 06:00)
+# Playbook — Onboarding locale (una tantum, escluso dal contesto 06:00)
 
-> **Trigger:** primo setup dopo `git clone` / *Use this template* su VM Debian.
-> **Uso:** una sola volta; questo file è **escluso dal contesto del run giornaliero 06:00**.
-> **Output:** branch locale `ai/onboarding` con bozze, poi revisione e `git merge` umano su `main` locale.
-> Target fisso **Debian**; zero segreti/IP reali nel repository (segnaposto RFC solo nei template).
+> **Trigger:** primo setup dopo clone/template su VM Debian.
+> **Output:** branch `ai/onboarding` con bozze, poi revisione umana e merge su
+> `main` tramite PR Gitea. Target fisso Debian; zero segreti/IP reali in Git.
 
-## 0. Sicurezza remote (obbligatoria prima di qualsiasi scrittura)
+## 0. Sicurezza remote e inventory (operatore)
 
-1. Esegui `git remote -v`. Se `origin` punta ancora al repository pubblico del template (`AlessioDevetti/OrganicServer`), **fermati e avvisa l'utente**: non scrivere dati reali dell'infrastruttura su un remote pubblico (rischio leak).
-2. Proponi all'utente una delle opzioni (operatore esegue):
-   - `scripts/init-local-instance.sh --rename-origin-upstream` (conserva il template come `upstream`), oppure
-   - `scripts/init-local-instance.sh --remove-origin`, oppure
-   - `scripts/init-local-instance.sh --init-bare /var/lib/organic-server/repo.git` (repo Git bare locale come `origin`), oppure
-   - puntare `origin` a un repo privato controllato dall'utente.
-3. Solo dopo che `origin` non punta più al repo pubblico procedere. Non eseguire `git push` su remote pubblici.
+1. `git remote -v`: se `origin` punta al template pubblico, **fermati** e
+   avvisa l'utente; configurare un remote Gitea **privato** controllato.
+2. Verifica che l'operatore abbia creato (fuori Git):
+   - `inventory/hosts.yml` (da `inventory/hosts.yml.example`) con host/utente
+     `organic-deploy` e chiave SSH;
+   - `inventory/group_vars/all/vault.yml` cifrato con Ansible Vault (token
+     runner, notifiche) e vault password file `0600` fuori repo;
+   - eventuali override in `inventory/host_vars/` (subnet reali, Gitea URL).
+3. Non eseguire `git push` su remote pubblici; nessun segreto in commit/diff.
 
-## 1. Discovery esclusivamente read-only
+## 1. Discovery read-only
 
-Usa `scripts/collect-snapshot.sh --stdout` (output delimitato `UNTRUSTED RUNTIME DATA`, troncato/sanitizzato) e ispezione non distruttiva:
-
-- Debian/kernel/Docker: `cat /etc/os-release`, `uname -r`, `docker version`, `docker compose version`;
-- rete: `ip -6 a`, `ip -6 r`, `ss -6 -tulpn`, `ip -4 a`, `ss -4 -tulpn`, `docker network inspect edge internal` (su edge atteso `gateway_mode_ipv6=routed`), `sysctl net.ipv6.conf.all.forwarding`, `nft list ruleset` (verificare assenza di regole host custom che filtrino edge);
-- architettura routed: annota gateway IPv6 dell'host Docker, subnet edge, rotta statica/regole firewall/`AllowedIPs` WireGuard da configurare su OPNsense per il riepilogo (non modificare router/firewall/sysctl). L'host Debian non deve avere firewall/ACL/DOCKER-USER custom: tutto il filtraggio ingress/egress è sul router;
-- dipendenze IPv4-only: endpoint/servizi che richiedono IPv4 → annotali come **proposta** di eccezione `dual-stack` (`egress-only` o `ingress-and-egress` con motivazione), senza modificare `network-policy.yml`;
-- workload: `docker ps -a`, `docker compose ls`, stack esistenti in `stacks/`, volumi e percorsi di backup;
-- systemd: `systemctl list-timers --all`, `systemctl status docker`;
-- file sensibili: verifica solo esistenza/permessi di `/etc/organic-server/secrets/` e `/etc/organic-server/*.env`, **non** leggerne/stamparne il contenuto.
+Usa `ansible-playbook -i /etc/organic-server/ansible/hosts.yml playbooks/audit_snapshot.yml`
+(output delimitato `UNTRUSTED RUNTIME DATA`, troncato/sanitizzato) e
+`playbooks/validate.yml`:
+- Debian/kernel/Docker, `ip -6 a/r`, `ss -6/-4 -tulpn`, reti `edge`/`internal`,
+  forwarding IPv6, `nft list ruleset` (con policy `none` nessun filtro host
+  custom), rotta edge/regole OPNsense/WireGuard da configurare;
+- dipendenze IPv4-only: annotale come proposta `dual-stack` (`egress-only`
+  preferito) senza modificare `network-policy.yml`;
+- workload esistenti, stack in `stacks/`, volumi/backup, timer systemd,
+  esistenza/permessi `/etc/organic-server/` (mai contenuto segreti).
 
 Non modificare Docker, firewall, rete, unit systemd, volumi o produzione.
 
 ## 2. Proposta su branch `ai/onboarding`
 
 ```bash
-git fetch --all --prune 2>/dev/null || true
 git switch main
 git switch -c ai/onboarding
 ```
 
 Compila **solo**:
-- `.ai/CONTEXT.md` — baseline reale: host, prefissi IPv6, reti, stack/servizi, indirizzi, porte autorizzate (segnaposto se dato non disponibile);
-- `.ai/NETWORK.md` — solo se serve allineare prefissi/subnet reali ai placeholder (mantieni invariati i guardrail);
-- `stacks/<servizio>/compose.yml` — bozze hardened per i servizi rilevati (`stacks/_template`), IPv6-only di default, immagini pinnate, nessun bypass host, segreti via `env_file` esterno. I servizi da esporre vanno su `edge` routed con `ipv6_address` statico e `expose:` (senza reverse proxy obbligatorio né `ports:`); backend/database su `internal` isolata.
+- `.ai/CONTEXT.md` — baseline reale con segnaposto se dato mancante;
+- `.ai/NETWORK.md` — solo prefissi/subnet reali, guardrail invariati;
+- `stacks/<servizio>/compose.yml` — bozze hardened IPv6-only da
+  `stacks/_template`, immagini pinnate, healthcheck reale, logging/limiti,
+  nessun bypass host; servizi esposti su `edge` routed con `ipv6_address` e
+  `expose:` (senza proxy obbligatorio né `ports:`), backend su `internal`;
+  `stacks/<servizio>/backup.yml` Ansible per stack stateful (mai shell).
 
-**Non modificare** (protetti): `network-policy.yml`, `scripts/`, `AGENTS.md`, `infra/systemd/`, `config/`, `.github/`, altri file `.ai/` normativi. Eventuali servizi che richiedono IPv4 vanno elencati nel riepilogo come proposta di eccezione `dual-stack` per approvazione umana manuale in `network-policy.yml` su `main`.
+**Non modificare** `network-policy.yml`, `roles/`, `playbooks/`, `inventory/`,
+`ansible.cfg`, `requirements.yml`, `tools/`, `.gitea/`, `AGENTS.md`, altri file
+`.ai/`. Proponi eventuali eccezioni dual-stack all'operatore.
 
-**Vietato** scrivere password, token, chiavi private, certificati o contenuti di `.env` reali: nessun segreto in Git, commit, diff o report.
-
-## 3. Validazione e riepilogo per l'utente
-
-Esegui (senza push):
+## 3. Validazione e PR Gitea
 
 ```bash
 git add .ai/CONTEXT.md .ai/NETWORK.md stacks/
 git diff --cached --stat
 git commit -m "feat(onboarding): populate local baseline from read-only discovery"
-scripts/check-protected-paths.sh --base main --head ai/onboarding --head-branch ai/onboarding
-scripts/check-network-policy.sh --base main --head ai/onboarding
-scripts/validate-static.sh --strict
+python3 tools/validate_repo.py all --base main --head ai/onboarding --head-branch ai/onboarding
+ansible-playbook -i inventory/hosts.yml.example playbooks/validate.yml
 git diff --stat main...ai/onboarding
 ```
 
-Nota: `check-protected-paths.sh` consente su `ai/onboarding` solo `.ai/CONTEXT.md` e `.ai/NETWORK.md` oltre a `stacks/`; ogni altro path protetto resta vietato. Se la discovery produce molti stack/oltre il blast radius, fermati e chiedi all'utente come suddividere le proposte.
-
-Chiudi lasciando all'utente il riepilogo (file creati/modificati, dipendenze IPv4 da approvare, `git diff --stat`) e i comandi esatti per validare e mergiare in locale:
-
-```bash
-git switch main
-git merge --no-ff ai/onboarding
-scripts/validate-static.sh --strict
-```
-
-Solo l'utente approva il merge e, quando pronto, applica con `scripts/deploy-changed-stacks.sh <before_sha> HEAD` (o seguirà la procedura locale di `.ai/RUNBOOK.md`).
+Se la discovery produce oltre blast radius (10 file/2 stack), fermati e chiedi
+all'utente come suddividere. Push del solo branch `ai/*` su Gitea privato e
+apertura PR; l'utente approva nella UI Gitea e il merge su `main` attiva il
+deploy automatico. Non fare merge/deploy dall'agente.
