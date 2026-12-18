@@ -1,44 +1,46 @@
 # ==================================================================
-# OrganicServer — Network policy (normativo, protetto)
+# OrganicServer — Network policy (normativo, Tier 3)
 #
-# File di proprietà dell'operatore umano: modificabile solo tramite PR
-# approvata da revisione umana e mai da branch ai/* (vedi tools/validate_repo.py).
-# Le pipeline leggono SEMPRE questo file dal branch di base di riferimento
-# (main locale offline-first, origin/main in CI remota), mai dalla versione
-# proposta nella PR/MR.
+# Fonte normativa validata sia in CI (tools/validate_repo.py) sia in
+# build-time NixOS (lib/network-policy.nix + modules/policy-assertions.nix).
+# Modificabile solo da operatore umano via PR approvata; mai da branch ai/*.
 #
 # default_stack:
-#   ipv6-only   stato implicito obbligatorio, senza NAT IPv4/IPv6
-#   dual-stack  consentito SOLO per i servizi elencati in exceptions
+#   dual-stack-ipv6-first  IPv6 preferito/routed; IPv4 lasciato attivo come
+#                          fallback di base (nessun NAT IPv4 o port-forwarding
+#                          manuale; Docker gestisce la base IPv4 di default)
+#   ipv6-only              modalità legacy supportata dal validatore
 #
-# Architettura rete edge (routed, firewall SOLO sul router upstream):
-#   - edge è IPv6-only routed: ogni servizio è raggiungibile direttamente
-#     tramite indirizzo IPv6 statico; nessun reverse proxy obbligatorio.
+# Architettura:
+#   - edge è IPv6-first routed (gateway_mode_ipv6: routed): servizi raggiungibili
+#     direttamente sul proprio IPv6 statico; nessun reverse proxy obbligatorio,
+#     nessun NAT66/masquerade IPv6.
+#   - IPv4 resta attivo come fallback di base (dual-stack): non viene forzato
+#     off; nessuna esposizione IPv4 in ingresso (ports: IPv4/0.0.0.0 vietati)
+#     e nessuna configurazione NAT IPv4/port-forwarding manuale complessa.
 #   - Host Docker = router di transito SENZA firewall/ACL host-side:
-#     net.ipv6.conf.all.forwarding=1 persistente sull'host Debian, nessun
-#     nftables/DOCKER-USER custom, nessun NAT66/masquerade IPv6.
-#     roles/nftables e' GATED: con host_firewalling: none non applica regole;
-#     l'eventuale template inet default-drop resta solo opt-in Tier 3.
-#   - TUTTO il filtraggio ingress/egress è delegato al firewall del router
-#     upstream (es. OPNsense): rotta statica per la subnet edge verso
-#     l'IPv6 dell'host Docker, regole Pass/Block gestite dall'operatore
-#     (qualsiasi flusso consentito dal router passa senza blocchi host),
-#     WireGuard AllowedIPs con la subnet edge.
-#   - La rete internal resta isolata (internal: true): nessuna esposizione
-#     né forward/egress verso l'esterno per database/servizi interni.
+#     net.ipv6.conf.all.forwarding=1 persistente, networking.firewall.enable=false,
+#     nessun nftables/DOCKER-USER custom. Docker ip6tables=true gestisce solo
+#     le proprie regole interne (isolamento reti, inclusa internal).
+#   - TUTTO il filtraggio ingress/egress è delegato al router upstream
+#     (es. OPNsense/WireGuard: rotta statica per edge, regole Pass/Block,
+#     AllowedIPs con subnet edge).
+#   - internal resta isolata da Docker (internal: true): nessuna esposizione.
 #
-# Campi di una eccezione:
+# Campi di una eccezione (solo per ingress IPv4 o ipv4_address espliciti,
+# mai per bypass host):
 #   service:       nome del servizio Compose (services.<name>)
 #   stack:         deve essere "dual-stack"
-#   scope:
-#     egress-only        solo chiamate in uscita verso endpoint IPv4-only
-#     ingress-and-egress esposizione in ingresso su IPv4 (da evitare salvo necessità provata)
-#   approved_by:   username dell'operatore umano che approva (non un bot)
+#   scope:         egress-only | ingress-and-egress
+#   approved_by:   username dell'operatore umano (non un bot)
 #   reason:        motivazione verificabile
-#   review_after:  data YYYY-MM-DD; oltre la data l'eccezione è scaduta e la CI fallisce
+#   review_after:  data YYYY-MM-DD; oltre la data l'eccezione è scaduta
 # ==================================================================
 
-default_stack: ipv6-only
+default_stack: dual-stack-ipv6-first
+ipv6_first: true
+ipv4_fallback: true
+ipv4_ingress: forbidden
 
 edge:
   gateway_mode_ipv6: routed
@@ -46,13 +48,17 @@ edge:
   host_firewalling: none
   ingress_filtering: upstream-router
   egress_filtering: upstream-router
+  ipv4_ingress: forbidden
 
-# Solo l'operatore umano può aggiungere/modificare eccezioni (protetto via CODEOWNERS e CI)
+internal:
+  isolated: true
+
+# Solo l'operatore umano può aggiungere/modificare eccezioni (file protetto).
 exceptions: []
 # Esempio documentato (commentato):
 # - service: example-webhook
 #   stack: dual-stack
-#   scope: egress-only          # egress-only | ingress-and-egress
+#   scope: egress-only
 #   approved_by: "<tuo-username>"
 #   reason: "Endpoint esterno privo di record AAAA"
 #   review_after: "2027-06-01"

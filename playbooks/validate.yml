@@ -10,6 +10,7 @@
   vars:
     validate_repo_root: "{{ playbook_dir | dirname }}"
     validate_base_ref: "{{ validate_base | default('main') }}"
+    validate_policy_ref: "{{ validate_policy | default(validate_base_ref) }}"
     validate_head_ref: "{{ validate_head | default('HEAD') }}"
     validate_branch: "{{ validate_head_branch | default('') }}"
     validate_actor_name: "{{ validate_actor | default('') }}"
@@ -17,7 +18,7 @@
   tasks:
     - name: Esegui validator Python (modalita locale non-strict)
       ansible.builtin.command:
-        argv: "{{ ['python3', (validate_repo_root ~ '/tools/validate_repo.py'), 'all', '--base', validate_base_ref, '--head', validate_head_ref, '--head-branch', validate_branch, '--actor', validate_actor_name] }}"
+        argv: "{{ ['python3', (validate_repo_root ~ '/tools/validate_repo.py'), 'all', '--base', validate_base_ref, '--policy-ref', validate_policy_ref, '--head', validate_head_ref, '--head-branch', validate_branch, '--actor', validate_actor_name] }}"
         chdir: "{{ validate_repo_root }}"
       register: validate_repo_result
       changed_when: false
@@ -27,7 +28,7 @@
 
     - name: Esegui validator Python (modalita strict CI)
       ansible.builtin.command:
-        argv: "{{ ['python3', (validate_repo_root ~ '/tools/validate_repo.py'), 'all', '--base', validate_base_ref, '--head', validate_head_ref, '--head-branch', validate_branch, '--actor', validate_actor_name, '--strict'] }}"
+        argv: "{{ ['python3', (validate_repo_root ~ '/tools/validate_repo.py'), 'all', '--base', validate_base_ref, '--policy-ref', validate_policy_ref, '--head', validate_head_ref, '--head-branch', validate_branch, '--actor', validate_actor_name, '--strict'] }}"
         chdir: "{{ validate_repo_root }}"
       register: validate_repo_strict_result
       changed_when: false

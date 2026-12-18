@@ -1,114 +1,64 @@
-# Rete IPv6-only routed, firewall gated e dipendenze IPv4-only (Debian)
+# Rete dual-stack IPv6-first, edge routed e firewall gated (NixOS)
 
-> Documento operativo Tier 3. Target Debian. Segnaposto RFC:
-> `2001:db8::/32`, `fd00::/8`, `192.0.2.0/24`, `198.51.100.0/24`,
-> `203.0.113.0/24`, `example.com`.
+> Documento operativo Tier 3. Il nome file è storico: la policy corrente è
+> `dual-stack-ipv6-first` (`network-policy.yml`), con IPv4 lasciato attivo
+> come fallback di base e IPv6 preferito/routed. Nessun NAT IPv4 o
+> port-forwarding manuale. Segnaposto RFC: `2001:db8::/32`, `fd00::/8`,
+> `192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`, `example.com`.
 
-## 1. Architettura `edge` routed, nessun NAT, nessun proxy obbligatorio
+## 1. Architettura
 
-- `network-policy.yml` su `main`: `default_stack: ipv6-only`,
+- `network-policy.yml`: `default_stack: dual-stack-ipv6-first`,
+  `ipv6_first: true`, `ipv4_fallback: true`, `ipv4_ingress: forbidden`,
   `edge.gateway_mode_ipv6: routed`, `edge.nat: none`,
-  `edge.host_firewalling: none`, `ingress_filtering: upstream-router`,
-  `egress_filtering: upstream-router`, `exceptions: []`.
-- `stacks/_network/compose.yml` (gestito da `roles/docker_stack`, subnet/
-  gateway iniettati da `inventory/group_vars/all/network.yml`):
-  - `edge`: `enable_ipv6: true`, `enable_ipv4: false`, `internal: false`,
-    `gateway_mode_ipv6: "routed"`, `enable_ip_masquerade: "false"`.
-  - `internal`: `enable_ipv6: true`, `enable_ipv4: false`,
-    `internal: true`.
-- Ogni servizio `edge` è raggiungibile direttamente sul proprio
-  `ipv6_address` statico (placeholder `2001:db8:20::20`), senza reverse proxy
-  obbligatorio né `ports:`. `internal` resta isolata.
-- Nessun NAT IPv4/NAT66; IPv6 instradato nativamente end-to-end.
-- Requisito Docker: Engine con supporto `gateway_mode_ipv6=routed` e
-  `enable_ipv4: false`; `docker compose config --quiet` verifica i file.
+  `edge.host_firewalling: none`, `edge.ingress_filtering: upstream-router`,
+  `edge.egress_filtering: upstream-router`, `internal.isolated: true`.
+- `stacks/_network/compose.yml`: `edge` e `internal` con `enable_ipv6: true`,
+  `enable_ipv4: true`; `edge` ha `gateway_mode_ipv6: routed` (nessun NAT66) e
+  IPAM IPv6 + IPv4 fallback; `internal` ha `internal: true`.
+- I servizi espongono IPv6 statico (`ipv6_address`); nessun `ports:` IPv4,
+  nessun `0.0.0.0`, nessun `ipv4_address` statico o NAT/port-forwarding
+  manuale. IPv4 resta attivo come fallback di base a livello Docker.
+- Forwarding IPv6 persistente: `net.ipv6.conf.all.forwarding=1`
+  (`modules/network-ipv6.nix`); RFC 7217 opzionale via
+  `organic.network.rfc7217Interfaces` (`addr_gen_mode=2`).
+- Il filtraggio ingress/egress resta sul router upstream (OPNsense/WireGuard:
+  rotta statica subnet `edge` verso l'IPv6 host Docker, regole Pass/Block,
+  `AllowedIPs` con subnet `edge`). Nessun firewall/ACL host custom.
 
-## 2. Host Debian router di transito e RFC 7217
+## 2. Interazione Docker `ip6tables`, `gateway_mode_ipv6: routed`, firewall NixOS
 
-`roles/base_host` abilita in modo persistente:
+`networking.firewall.enable = false` (e `networking.nftables.enable = false`)
+disabilita i filtri **NixOS**, non le regole interne di Docker:
 
-```text
-net.ipv6.conf.all.forwarding = 1
-```
+- Docker `iptables = true`, `ip6tables = true`, `ip-forward = true`: Docker
+  crea e mantiene le proprie catene iptables-nft/ip6tables-nft per bridge,
+  isolamento reti (`internal: true`) e forwarding. Non aggiungere regole host
+  `DOCKER-USER`/nftables custom: con `host_firewalling: none` il filtraggio è
+  delegato al router.
+- `gateway_mode_ipv6: routed`: Docker non esegue masquerade/NAT66 sulla rete
+  `edge`; il traffico IPv6 viene instradato nativamente usando il forwarding
+  dell'host e la rotta/ACL del router. Le regole Docker `ip6tables` si
+  applicano anche al traffico forwardato: verificarle con `nft list ruleset` /
+  `ip6tables-nft -L` in caso di blocchi inattesi, senza aggiungere filtri host.
+- IPv4 fallback: Docker gestisce la base IPv4 di default; non vengono definite
+  regole NAT IPv4 o port-forwarding manuali nel repository. Eventuali
+  eccezioni ingress IPv4 richiedono PR umana su `network-policy.yml`
+  (`exceptions`) e restano escluse dai bypass host.
+- `internal: true` resta isolata dalle regole Docker; nessuna rotta/regola del
+  router deve puntare a `internal`.
 
-in `/etc/sysctl.d/99-organic-ipv6-forward.conf`, e verifica il valore in
-`playbooks/bootstrap.yml` e `playbooks/drift.yml`.
-
-Dove Ansible configura interfacce host, usare indirizzamento opaco **RFC 7217**
-(senza EUI-64 esposto al MAC): impostare `organic_rfc7217_interfaces` in
-inventory (default `[]` per non cambiare indirizzi/lockout) e il ruolo imposta
-`net.ipv6.conf.<iface>.addr_gen_mode = 2` in
-`/etc/sysctl.d/99-organic-rfc7217.conf`. Gli indirizzi IPv6 statici dei
-container Compose restano espliciti e documentati (host ID stabile).
-
-## 3. Firewall host: GATED, policy `host_firewalling: none`
-
-> [!WARNING]
-> Con la policy vigente `edge.host_firewalling: none`, `roles/nftables` verifica
-> la policy e **non applica alcuna regola host**. Tutto il filtraggio
-> ingress/egress resta sul router upstream (es. OPNsense): rotta statica per la
-> subnet `edge` verso l'IPv6 dell'host Docker, regole Pass/Block, WireGuard
-> `AllowedIPs` con la subnet `edge`, nessun NAT66.
-
-- `config/nftables/organic-docker.nft.example` è stato sostituito dal template
-  `roles/nftables/templates/organic.nft.j2` (famiglia `inet`, default drop
-  ingress, loopback, established/related, ICMPv6 necessario, SSH, forward
-  accept). Il ruolo lo rende e valida con `nft -c -f %s` **solo** se un
-  operatore Tier 3 modifica esplicitamente `network-policy.yml` a
-  `host_firewalling: nftables`; in tal caso ha effetto opt-in.
-- Non eseguire `flush ruleset` con Docker attivo: il template non cancella le
-  catene Docker e richiede comunque verifica `nft -c -f` + `--check --diff`.
-- Con policy `none` verificare read-only che non restino regole host custom
-  (`nft list ruleset`, `iptables-nft -V`, `ip6tables-nft -V`).
-
-## 4. Router upstream (es. OPNsense) e WireGuard
-
-1. Assegnare all'host Debian un IPv6 stabile sull'interfaccia LAN/transit.
-2. Rotta statica `edge` (placeholder `2001:db8:20::/64`) → IPv6 host Docker.
-3. Regole firewall ingresso/uscita sul router: default deny, Pass solo dalle
-   sorgenti/porte autorizzate; nessuna rotta/regola verso `internal`.
-4. WireGuard: includere la subnet `edge` in `AllowedIPs`; nessun NAT66.
-5. Verifica end-to-end da client autorizzato:
-   `curl -6 -I "http://[2001:db8:20::20]:8080/"`; `internal` non raggiungibile.
-
-## 5. Docker Engine e verifica live
-
-`roles/docker_engine` rende `/etc/docker/daemon.json` con `ipv6: true`,
-`ip6tables: true`, `ip-forward: true`, `fixed-cidr-v6` IPv6 (placeholder
-`2001:db8:10::/64`), log rotation, `live-restore`, `no-new-privileges`,
-nessun pool IPv4; valida con `dockerd --validate --config-file %s`.
-
-Verifiche read-only post-deploy (anche `playbooks/drift.yml`):
+## 3. Verifiche read-only
 
 ```bash
-systemctl is-active docker
-sysctl net.ipv6.conf.all.forwarding      # atteso 1
-ip -6 addr show; ip -6 route show
+sysctl net.ipv6.conf.all.forwarding                 # atteso 1
+ip -6 route; ip -4 route
 docker network inspect edge --format '{{.Name}} EnableIPv4={{.EnableIPv4}} EnableIPv6={{.EnableIPv6}} Internal={{.Internal}} ipam={{json .IPAM.Config}} opts={{json .Options}}'
 docker network inspect internal --format '{{.Name}} EnableIPv4={{.EnableIPv4}} EnableIPv6={{.EnableIPv6}} Internal={{.Internal}}'
 ss -6 -tulpn; ss -4 -tulpn
-nft list ruleset                         # nessun filtro host custom con policy none
+nft list ruleset                                    # solo regole Docker interne, nessun filtro host custom
 ```
 
-Se `docker0` o bridge mostrano IPv4 residuo, trattare come Tier 3
-(isolamento/disabilitazione bridge IPv4).
-
-## 6. Dipendenze IPv4-only
-
-1. Preferenza: **NAT64/DNS64** al gateway (Tier 3); il servizio resta
-   IPv6-only, verificare `getent ahostsv6 <endpoint>`.
-2. Fallback: eccezione `dual-stack` con `scope: egress-only`, `approved_by`
-   umano e `review_after` in `network-policy.yml` su `main`; niente binding
-   IPv4 in ingresso.
-3. `ingress-and-egress` solo con necessità provata e scadenza ravvicinata.
-4. Scadenze: `python3 tools/validate_repo.py expiry --base main` fallisce oltre
-   `review_after` e avvisa entro 30 giorni; il workflow `maintenance.yml` lo
-   esegue schedulato.
-
-## 7. Controllo statico
-
-`tools/validate_repo.py` (chiamato da `playbooks/validate.yml` e dal workflow
-PR Gitea) legge la policy dal branch base, analizza i Compose con PyYAML e
-blocca IPv4 senza eccezione valida, bypass host, NAT66, binding non `[::]`,
-subnet IPv4; verifica inoltre coerenza `edge` routed, `host_firewalling`,
-gating `roles/nftables`, assenza modulo Compose v1 e hardening stack.
+Test end-to-end da client autorizzato: `curl -6 -I
+"http://[2001:db8:20::20]:8080/"`; `internal` non raggiungibile via routing.
+Dettagli NixOS, disco piccolo, sops e report: `docs/nixos.md`.

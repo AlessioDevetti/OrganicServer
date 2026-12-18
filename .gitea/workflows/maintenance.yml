@@ -1,6 +1,7 @@
 name: maintenance
 
-# Controlli schedulati: scadenze policy, drift read-only, retention/report disco.
+# Controlli schedulati: scadenze policy, validazione/build NixOS read-only e
+# healthcheck host senza mutazioni (nessun nixos-rebuild switch).
 on:
   schedule:
     - cron: "30 6 * * *"
@@ -27,43 +28,58 @@ jobs:
         run: |
           set -euo pipefail
           git fetch origin main:refs/remotes/origin/main
-          python3 tools/validate_repo.py expiry --base origin/main
+          python3 tools/validate_repo.py expiry --base origin/main --policy-ref origin/main
 
-  drift-maintenance:
+  nix-drift:
     if: github.ref == 'refs/heads/main'
     runs-on: [self-hosted, linux, organic-deploy]
     environment: production
     concurrency:
       group: maintenance-production
       cancel-in-progress: false
-    env:
-      ORGANIC_ANSIBLE_INVENTORY: /etc/organic-server/ansible/hosts.yml
-      ORGANIC_VAULT_PASSWORD_FILE: /etc/organic-server/ansible/.vault-pass
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
           ref: main
-      - name: Installa collection Ansible pinnate
+
+      - name: Fetch base main
         run: |
           set -euo pipefail
-          ansible-galaxy collection install -r requirements.yml
-      - name: Drift check read-only
+          git fetch origin main:refs/remotes/origin/main
+
+      - name: Validazione repository e policy
         run: |
           set -euo pipefail
-          test -f "${ORGANIC_ANSIBLE_INVENTORY}"
-          vault_args=()
-          if [ -f "${ORGANIC_VAULT_PASSWORD_FILE}" ]; then
-            vault_args=(--vault-password-file "${ORGANIC_VAULT_PASSWORD_FILE}")
-          fi
-          ansible-playbook -i "${ORGANIC_ANSIBLE_INVENTORY}" "${vault_args[@]}" \
-            playbooks/drift.yml -e base_ref=origin/main
-      - name: Manutenzione retention e report disco
+          python3 tools/validate_repo.py all \
+            --base origin/main \
+            --policy-ref HEAD \
+            --head HEAD \
+            --head-branch main \
+            --actor "${GITHUB_ACTOR:-}"
+
+      - name: Verifica flake (read-only)
         run: |
           set -euo pipefail
-          vault_args=()
-          if [ -f "${ORGANIC_VAULT_PASSWORD_FILE}" ]; then
-            vault_args=(--vault-password-file "${ORGANIC_VAULT_PASSWORD_FILE}")
-          fi
-          ansible-playbook -i "${ORGANIC_ANSIBLE_INVENTORY}" "${vault_args[@]}" \
-            playbooks/maintenance.yml
+          test -f flake.lock
+          nix flake check --no-build --no-write-lock-file
+
+      - name: Dry-build NixOS target (nessuno switch)
+        run: |
+          set -euo pipefail
+          nixos-rebuild build --flake .#target
+
+      - name: Healthcheck host read-only
+        run: |
+          set -euo pipefail
+          systemctl is-active --quiet docker
+          test "$(sysctl -n net.ipv6.conf.all.forwarding)" = "1"
+          docker network inspect edge --format '{{.EnableIPv6}} {{.EnableIPv4}} {{index .Options "com.docker.network.bridge.gateway_mode_ipv6"}}' | grep -q '^true true routed$'
+          docker network inspect internal --format '{{.EnableIPv6}} {{.EnableIPv4}} {{.Internal}}' | grep -q '^true true true$'
+          systemctl is-active --quiet organic-network.service
+          systemctl is-active --quiet organic-docker-prune.timer
+
+      - name: Esito manutenzione
+        run: |
+          set -euo pipefail
+          echo "NixOS drift/maintenance check OK (nessuna mutazione applicata)"

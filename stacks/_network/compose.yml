@@ -1,38 +1,28 @@
-# OrganicServer - shared IPv6-only Docker networks (default, no NAT).
+# OrganicServer — reti Docker dual-stack IPv6-first (IPv4 fallback di base).
 #
-# Policy: network-policy.yml -> default_stack: ipv6-only, edge routed up to
-# the upstream router (OPNsense) which owns the ACL/firewall rules.
-# Le subnet sono segnaposto RFC 3849 (2001:db8::/32): sostituire con il
-# prefisso provider per `edge` e con ULA RFC 4193 per `internal` in
-# produzione, registrandole in .ai/CONTEXT.md.
+# Policy: network-policy.yml -> default_stack: dual-stack-ipv6-first,
+# edge routed verso il router upstream, internal isolata, host_firewalling none.
+# Subnet/gateway sono segnaposto RFC 3849 / RFC 5737 / ULA RFC 4193: il ruolo
+# NixOS (modules/stacks.nix) le inietta via variabili d'ambiente; override in
+# configurazione host. Nessun NAT IPv4/port-forwarding manuale.
 #
 # Architettura:
-#   - `edge` è una rete IPv6-only ROUTED: ogni servizio è raggiungibile
-#     direttamente tramite il proprio indirizzo IPv6 statico (nessun reverse
-#     proxy obbligatorio, nessun mapping ports: necessario). L'host Docker
-#     agisce SOLO da router di transito (net.ipv6.conf.all.forwarding=1 lato
-#     host), senza firewall/ACL/DOCKER-USER host-side: TUTTO il filtraggio
-#     ingress/egress è delegato al firewall del router upstream (es.
-#     OPNsense, rotta statica verso la subnet edge e regole Pass/Block
-#     gestite dall'operatore).
-#   - `internal` resta isolata (`internal: true`): database/servizi interni
-#     non sono raggiungibili né dall'esterno né in uscita.
-#   - Nessun NAT66/masquerade IPv6 e nessun NAT IPv4.
+#   - edge: IPv6-first routed (gateway_mode_ipv6: routed), servizi raggiungibili
+#     direttamente sul proprio IPv6 statico; IPv4 resta attivo come fallback di
+#     base (enable_ipv4: true, IPAM IPv4 automatico Docker, nessun port mapping
+#     IPv4). Nessun reverse proxy obbligatorio.
+#   - internal: isolata (internal: true), IPv6 + IPv4 di base, nessuna
+#     esposizione/forward.
+#   - Nessun NAT66/masquerade IPv6; per IPv4 si lascia il comportamento base
+#     Docker (nessuna configurazione NAT/port-forwarding manuale).
 #
-# Requisito minimo: Docker Engine con supporto a
-# `com.docker.network.bridge.gateway_mode_ipv6=routed` (verificare con
-# `docker network create --help`) e a `enable_ipv4: false`. Validare con:
-#   docker compose -f stacks/_network/compose.yml config
-#
-# Il dual-stack NON è il default: solo un servizio con eccezione
-# `dual-stack` approvata in network-policy.yml può usare IPv4 (rete
-# dedicata/eccezione, vedi .ai/NETWORK.md). Qui non c'è NAT IPv4.
+# Richiede Docker Engine/Compose con supporto a gateway_mode_ipv6=routed e
+# enable_ipv4. Validare con: docker compose -f stacks/_network/compose.yml config
 
 name: organic-networks
 
-# Compose drops top-level networks that no service references. This anchor
-# keeps the project model complete without running a real workload: it runs
-# `alpine true` once and exits immediately.
+# Compose rimuove le reti top-level non referenziate: l'anchor crea le reti
+# senza un workload reale persistente.
 services:
   network-anchor:
     image: alpine:3.20.3
@@ -47,31 +37,33 @@ networks:
     name: edge
     driver: bridge
     enable_ipv6: true
-    enable_ipv4: false
+    enable_ipv4: true
     internal: false
     ipam:
       driver: default
       config:
         - subnet: "${ORGANIC_EDGE_SUBNET:-2001:db8:20::/64}"
           gateway: "${ORGANIC_EDGE_GATEWAY:-2001:db8:20::1}"
+        - subnet: "${ORGANIC_EDGE_IPV4_SUBNET:-192.0.2.0/24}"
+          gateway: "${ORGANIC_EDGE_IPV4_GATEWAY:-192.0.2.1}"
     driver_opts:
       com.docker.network.bridge.name: "br-edge"
-      # IPv6 routed: forward instradato verso/da upstream (host come router di
-      # transito), nessun NAT66/masquerade e nessun filtro host: il firewall
-      # è delegato interamente al router upstream.
+      # IPv6 routed: forward instradato verso/da upstream (host router di
+      # transito), nessun NAT66/masquerade IPv6.
       com.docker.network.bridge.gateway_mode_ipv6: "routed"
-      com.docker.network.bridge.enable_ip_masquerade: "false"
 
   internal:
     name: internal
     driver: bridge
     enable_ipv6: true
-    enable_ipv4: false
+    enable_ipv4: true
     internal: true
     ipam:
       driver: default
       config:
         - subnet: "${ORGANIC_INTERNAL_SUBNET:-2001:db8:30::/64}"
           gateway: "${ORGANIC_INTERNAL_GATEWAY:-2001:db8:30::1}"
+        - subnet: "${ORGANIC_INTERNAL_IPV4_SUBNET:-198.51.100.0/24}"
+          gateway: "${ORGANIC_INTERNAL_IPV4_GATEWAY:-198.51.100.1}"
     driver_opts:
       com.docker.network.bridge.name: "br-internal"
