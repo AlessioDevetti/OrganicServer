@@ -49,6 +49,15 @@ jobs:
             ansible-playbook --syntax-check -i inventory/hosts.yml.example "$pb"
           done
 
+      - name: Nix flake check (se Nix disponibile sul runner)
+        run: |
+          set -euo pipefail
+          if command -v nix >/dev/null 2>&1; then
+            nix flake check --no-build --no-write-lock-file
+          else
+            echo "Nix non installato sul runner validate: eseguire nix flake check su runner Nix dedicato"
+          fi
+
       - name: Fetch base main
         run: |
           set -euo pipefail
@@ -71,6 +80,7 @@ jobs:
           set -euo pipefail
           ansible-playbook -i inventory/hosts.yml.example playbooks/validate.yml \
             -e validate_base=origin/main \
+            -e validate_policy=HEAD \
             -e validate_head=HEAD \
             -e validate_head_branch="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}" \
             -e validate_actor="${GITHUB_ACTOR:-${GITEA_ACTOR:-}}" \
