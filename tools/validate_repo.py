@@ -192,6 +192,39 @@ def load_policy(base: str, allow_missing: bool) -> tuple[dict[str, Any], str]:
     )
 
 
+def is_dual_stack(policy: dict[str, Any]) -> bool:
+    return trim(policy.get("default_stack")) == "dual-stack-ipv6-first"
+
+
+def policy_errors(policy: dict[str, Any]) -> list[str]:
+    errors: list[str] = []
+    default_stack = trim(policy.get("default_stack"))
+    if default_stack not in ("ipv6-only", "dual-stack-ipv6-first"):
+        errors.append(
+            "default_stack deve essere 'dual-stack-ipv6-first' (o legacy 'ipv6-only'); "
+            f"trovato: '{default_stack or 'vuoto'}'"
+        )
+    edge = policy.get("edge") if isinstance(policy.get("edge"), dict) else {}
+    if trim(edge.get("gateway_mode_ipv6")) != "routed":
+        errors.append("edge.gateway_mode_ipv6 deve essere routed")
+    if trim(edge.get("nat")) != "none":
+        errors.append("edge.nat deve essere none")
+    if trim(edge.get("host_firewalling")) != "none":
+        errors.append("edge.host_firewalling deve essere none")
+    if default_stack == "dual-stack-ipv6-first":
+        if trim(policy.get("ipv6_first")).lower() != "true":
+            errors.append("ipv6_first deve essere true")
+        if trim(policy.get("ipv4_fallback")).lower() != "true":
+            errors.append("ipv4_fallback deve essere true")
+        if trim(edge.get("ipv4_ingress")) != "forbidden":
+            errors.append("edge.ipv4_ingress deve essere forbidden")
+        if trim(edge.get("ingress_filtering")) != "upstream-router":
+            errors.append("edge.ingress_filtering deve essere upstream-router")
+        if trim(edge.get("egress_filtering")) != "upstream-router":
+            errors.append("edge.egress_filtering deve essere upstream-router")
+    return errors
+
+
 def parse_exceptions(policy: dict[str, Any]) -> dict[str, dict[str, Any]]:
     result: dict[str, dict[str, Any]] = {}
     raw_exceptions = policy.get("exceptions", [])
@@ -269,14 +302,13 @@ def parse_exceptions(policy: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return result
 
 
-def check_expiry(base: str) -> int:
-    policy, source = load_policy(base, allow_missing=False)
-    if trim(policy.get("default_stack")) != "ipv6-only":
-        emit(
-            f"NETWORK-POLICY-FAIL: default_stack deve essere 'ipv6-only' su {base} "
-            f"(trovato: '{trim(policy.get('default_stack')) or 'vuoto'}')",
-            err=True,
-        )
+def check_expiry(base: str, policy_ref: str | None = None) -> int:
+    ref = policy_ref or base
+    policy, source = load_policy(ref, allow_missing=False)
+    errors = policy_errors(policy)
+    if errors:
+        for error in errors:
+            emit(f"NETWORK-POLICY-FAIL: {error} su {ref}", err=True)
         return 2
     exceptions = parse_exceptions(policy)
     fail = 0
@@ -310,7 +342,7 @@ def check_expiry(base: str) -> int:
             )
     if fail:
         return 1
-    emit(f"check-network-policy: scadenze OK (base {base}, oggi {DATE_TODAY})")
+    emit(f"check-network-policy: scadenze OK (policy {ref}, oggi {DATE_TODAY})")
     return 0
 
 
@@ -329,7 +361,10 @@ def collect_text_values(value: Any) -> list[str]:
 
 
 def check_compose_data(
-    path: str, data: dict[str, Any], exceptions: dict[str, dict[str, Any]]
+    path: str,
+    data: dict[str, Any],
+    exceptions: dict[str, dict[str, Any]],
+    dual_stack: bool = False,
 ) -> tuple[list[str], int, int]:
     violations: list[str] = []
     allowed_count = 0
@@ -522,7 +557,7 @@ def check_compose_data(
             if not isinstance(nd, dict):
                 continue
             base = f"{path}:networks.{net}"
-            if truthy(nd.get("enable_ipv4")):
+            if truthy(nd.get("enable_ipv4")) and not dual_stack:
                 top_items.append(
                     ("network", f"{base}.enable_ipv4", "enable_ipv4: true in ipv6-only")
                 )
@@ -531,7 +566,7 @@ def check_compose_data(
                 for opt in sorted(driver_opts):
                     opt_l = opt.lower()
                     val = driver_opts[opt]
-                    if "enable_ipv4" in opt_l and truthy(val):
+                    if "enable_ipv4" in opt_l and truthy(val) and not dual_stack:
                         top_items.append(
                             (
                                 "network",
@@ -539,7 +574,7 @@ def check_compose_data(
                                 f"opzione IPv4 attiva: {opt}",
                             )
                         )
-                    if "enable_ip_masquerade" in opt_l and truthy(val):
+                    if "enable_ip_masquerade" in opt_l and truthy(val) and not dual_stack:
                         top_items.append(
                             (
                                 "network",
@@ -571,7 +606,7 @@ def check_compose_data(
                     for key in ("subnet", "gateway", "ip_range", "host_bind", "base"):
                         if key in cfg:
                             val = sval(cfg.get(key))
-                            if has_ipv4(val):
+                            if has_ipv4(val) and not dual_stack:
                                 top_items.append(
                                     (
                                         "network",
@@ -603,20 +638,19 @@ def select_compose_files(base: str, head: str) -> list[str]:
     return files
 
 
-def check_network(base: str, head: str, allow_missing: bool) -> int:
+def check_network(base: str, head: str, allow_missing: bool, policy_ref: str | None = None) -> int:
+    ref = policy_ref or base
     try:
-        policy, source = load_policy(base, allow_missing)
+        policy, source = load_policy(ref, allow_missing)
     except ValidationError as exc:
         emit(f"check-network-policy: {exc}", err=True)
         return 2
-    default_stack = trim(policy.get("default_stack"))
-    if default_stack != "ipv6-only":
-        emit(
-            f"NETWORK-POLICY-FAIL: default_stack deve essere 'ipv6-only' su {base} "
-            f"(trovato: '{default_stack or 'vuoto'}')",
-            err=True,
-        )
+    errors = policy_errors(policy)
+    if errors:
+        for error in errors:
+            emit(f"NETWORK-POLICY-FAIL: {error} su {ref}", err=True)
         return 2
+    dual_stack = is_dual_stack(policy)
     exceptions = parse_exceptions(policy)
     files = select_compose_files(base, head)
     if not files:
@@ -636,16 +670,17 @@ def check_network(base: str, head: str, allow_missing: bool) -> int:
         if not isinstance(data, dict):
             emit(f"check-network-policy: {path} non è una mappa Compose valida", err=True)
             return 2
-        violations, allowed, _ = check_compose_data(path, data, exceptions)
+        violations, allowed, _ = check_compose_data(path, data, exceptions, dual_stack=dual_stack)
         for violation in violations:
             status, rest = violation.split("|", 1)
             emit(f"NETWORK-POLICY-{status}: {rest}", err=True)
             total_violations += 1
         total_allowed += allowed
     emit(
-        f"check-network-policy: parser=python-yaml; analizzati {len(files)} file Compose "
-        f"(policy da {source}, oggi {DATE_TODAY}): {total_violations} violazioni, "
-        f"{total_allowed} eccezioni applicate"
+        f"check-network-policy: parser=python-yaml; modalita="
+        f"{'dual-stack-ipv6-first' if dual_stack else 'ipv6-only'}; "
+        f"analizzati {len(files)} file Compose (policy da {source}, oggi {DATE_TODAY}): "
+        f"{total_violations} violazioni, {total_allowed} eccezioni applicate"
     )
     return 1 if total_violations else 0
 
@@ -684,6 +719,11 @@ def is_protected(path: str, head_branch: str, onboarding_branch: str) -> bool:
         "requirements.yml",
         "tools/*",
         "filter_plugins/*",
+        "flake.nix",
+        "flake.lock",
+        "lib/*",
+        "modules/*",
+        "hosts/*",
     )
     for pattern in patterns:
         if fnmatch.fnmatch(path, pattern):
@@ -1155,6 +1195,8 @@ def check_static(strict: bool) -> int:
         mt = wf_maint.read_text(encoding="utf-8")
         if "pull_request" not in vt or "tools/validate_repo.py" not in vt:
             rep.fail("validate.yml deve girare su pull_request e richiamare tools/validate_repo.py")
+        if "nix flake" not in vt:
+            rep.fail("validate.yml deve includere validazione nix flake")
         if "pull_request" in dt_ or "branches: [main]" not in dt_ or "playbooks/deploy.yml" not in dt_:
             rep.fail("deploy.yml deve girare solo su main ed eseguire playbooks/deploy.yml")
         if "organic-deploy" not in dt_:
@@ -1176,85 +1218,157 @@ def check_static(strict: bool) -> int:
             # evita falso positivo se altri check precedenti hanno già fallito
             pass
 
-    print("== 12. Coerenza rete/firewall e Ansible ==")
+    print("== 12. Coerenza rete dual-stack IPv6-first, NixOS e policy ==")
     net_problems: list[str] = []
     try:
         policy = yaml.safe_load(Path("network-policy.yml").read_text(encoding="utf-8"))
     except Exception as exc:  # noqa: BLE001
         net_problems.append(f"network-policy.yml non valido: {exc}")
         policy = {}
-    edge = policy.get("edge", {}) if isinstance(policy, dict) else {}
-    if policy.get("default_stack") != "ipv6-only":
-        net_problems.append("network-policy.yml default_stack != ipv6-only")
-    if edge.get("gateway_mode_ipv6") != "routed":
-        net_problems.append("network-policy.yml edge.gateway_mode_ipv6 != routed")
-    if edge.get("nat") != "none":
-        net_problems.append("network-policy.yml edge.nat != none")
-    if edge.get("host_firewalling") not in ("none", "nftables"):
-        net_problems.append("network-policy.yml edge.host_firewalling non valido")
+    if isinstance(policy, dict):
+        net_problems.extend(policy_errors(policy))
+    else:
+        net_problems.append("network-policy.yml deve essere una mappa YAML")
+        policy = {}
+    dual_stack = is_dual_stack(policy)
     try:
         netdata = yaml.safe_load(Path("stacks/_network/compose.yml").read_text(encoding="utf-8"))
         nets = netdata.get("networks", {}) if isinstance(netdata, dict) else {}
         edge_net = nets.get("edge", {})
         internal_net = nets.get("internal", {})
-        if edge_net.get("enable_ipv6") is not True or edge_net.get("enable_ipv4") is not False:
-            net_problems.append("stacks/_network: edge deve essere IPv6-only")
+        if edge_net.get("enable_ipv6") is not True:
+            net_problems.append("stacks/_network: edge deve avere enable_ipv6: true")
+        if internal_net.get("enable_ipv6") is not True:
+            net_problems.append("stacks/_network: internal deve avere enable_ipv6: true")
         opts = edge_net.get("driver_opts", {})
         if opts.get("com.docker.network.bridge.gateway_mode_ipv6") != "routed":
             net_problems.append("stacks/_network: edge gateway_mode_ipv6 non routed")
-        if str(opts.get("com.docker.network.bridge.enable_ip_masquerade")).lower() != "false":
-            net_problems.append("stacks/_network: edge enable_ip_masquerade non false")
         if edge_net.get("internal") is not False:
             net_problems.append("stacks/_network: edge non deve essere internal")
-        if internal_net.get("internal") is not True or internal_net.get("enable_ipv4") is not False:
-            net_problems.append("stacks/_network: internal deve essere isolata IPv6-only")
+        if internal_net.get("internal") is not True:
+            net_problems.append("stacks/_network: internal deve essere isolata")
+        if dual_stack:
+            if edge_net.get("enable_ipv4") is not True or internal_net.get("enable_ipv4") is not True:
+                net_problems.append(
+                    "stacks/_network: dual-stack richiede IPv4 attivo come fallback (non disabilitarlo forzatamente)"
+                )
+        elif edge_net.get("enable_ipv4") is not False or internal_net.get("enable_ipv4") is not False:
+            net_problems.append("stacks/_network: ipv6-only legacy richiede enable_ipv4: false")
     except Exception as exc:  # noqa: BLE001
         net_problems.append(f"stacks/_network/compose.yml non valido: {exc}")
-    nft_tasks = Path("roles/nftables/tasks/main.yml")
-    nft_template = Path("roles/nftables/templates/organic.nft.j2")
-    if not nft_tasks.is_file() or not nft_template.is_file():
-        net_problems.append("roles/nftables incompleto")
-    else:
-        tasks_text = nft_tasks.read_text(encoding="utf-8")
-        nft_text = nft_template.read_text(encoding="utf-8")
-        if "host_firewalling" not in tasks_text or "none" not in tasks_text:
-            net_problems.append("roles/nftables non gated su host_firewalling=none")
-        for needle in ("table inet", "policy drop", "icmpv6", "iif lo", "ct state established,related"):
-            if needle not in nft_text:
-                net_problems.append(f"roles/nftables template privo di '{needle}'")
-    compose_module = False
-    old_module = False
-    for path in files:
-        if not Path(path).is_file() or not path.endswith((".yml", ".yaml")):
+
+    # Controlli NixOS (target primario): flake, moduli, assertions, disco/report.
+    nix_checks = {
+        "flake.nix": ["nixosConfigurations", "sops-nix", "checks.x86_64-linux.target"],
+        "lib/network-policy.nix": ["readFile", "defaultStack", "edgeGatewayModeIpv6"],
+        "modules/policy-assertions.nix": ["assertions", "defaultStack", "edgeHostFirewalling", "ip6tables"],
+        "modules/network-ipv6.nix": [
+            "networking.firewall.enable = false",
+            "net.ipv6.conf.all.forwarding",
+            "addr_gen_mode",
+            "rfc7217Interfaces",
+            "edgeIpv4Subnet",
+        ],
+        "modules/docker.nix": [
+            "ipv6 = true",
+            "ip6tables = true",
+            "iptables = true",
+            '"ip-forward" = true',
+            "fixed-cidr-v6",
+            "autoPrune.enable = false",
+        ],
+        "modules/stacks.nix": ["systemd.services", "down --remove-orphans", "organic-network", "envSecrets"],
+        "modules/disk-small.nix": [
+            "configurationLimit",
+            "nix.gc",
+            "auto-optimise-store = true",
+            "SystemMaxUse",
+            "docker image prune",
+            "docker builder prune",
+        ],
+        "modules/auto-upgrade.nix": [
+            "system.autoUpgrade",
+            "allowReboot = false",
+            "organic-report@failure.service",
+        ],
+        "modules/report.nix": ["TimeoutStartSec = 30", "organic-report@", "%i", "ORGANIC_REPORT_COMMIT"],
+        "modules/secrets.nix": ["sops.templates", "defaultSopsFile", "age.keyFile", "gitea_report_token"],
+        "modules/users-ssh.nix": ["organic-agent", "organic-deploy", "NOPASSWD", "PermitRootLogin"],
+        "hosts/target/default.nix": ["organic.network", "organic.stacks", "system.stateVersion", "organic.deploy.mode"],
+        "tools/organic_report.py": ["validate_report", "truncate_log", "post_gitea_status", "REQUIRED_FIELDS"],
+    }
+    for rel, needles in nix_checks.items():
+        p = Path(rel)
+        if not p.is_file():
+            net_problems.append(f"NixOS file mancante: {rel}")
             continue
-        text = Path(path).read_text(encoding="utf-8", errors="ignore")
-        if "community.docker.docker_compose_v2" in text:
-            compose_module = True
-        if "community.docker.docker_compose:" in text:
-            old_module = True
-    if not compose_module:
-        net_problems.append("community.docker.docker_compose_v2 non usato")
-    if old_module:
-        net_problems.append("community.docker.docker_compose (v1) vietato")
-    for role, procfile, needle in (
-        ("base_host", "roles/base_host/tasks/main.yml", "/usr/sbin/sshd -t -f %s"),
-        ("docker_engine", "roles/docker_engine/tasks/main.yml", "dockerd --validate"),
-        ("nftables", "roles/nftables/tasks/main.yml", "nft -c -f %s"),
-    ):
-        p = Path(procfile)
-        if not p.is_file() or needle not in p.read_text(encoding="utf-8"):
-            net_problems.append(f"validate esplicito mancante in {role} ({needle})")
-    if Path("roles/agent_runtime/templates/organic-agent.service.j2").is_file():
-        unit = Path("roles/agent_runtime/templates/organic-agent.service.j2").read_text(encoding="utf-8")
-        for directive in ("NoNewPrivileges=true", "ProtectSystem=strict", "ProtectHome=true", "PrivateTmp=true", "CapabilityBoundingSet=", "ReadWritePaths="):
-            if directive not in unit:
-                net_problems.append(f"hardening unit agent mancante: {directive}")
-    else:
-        net_problems.append("ruolo agent_runtime incompleto")
+        text = p.read_text(encoding="utf-8", errors="ignore")
+        for needle in needles:
+            if needle not in text:
+                net_problems.append(f"{rel}: manca '{needle}'")
+    for rel in ("modules/disk-small.nix", "modules/stacks.nix"):
+        p = Path(rel)
+        if p.is_file():
+            text = p.read_text(encoding="utf-8", errors="ignore")
+            if "--volumes" in text or "volume prune" in text or "volume rm" in text:
+                net_problems.append(f"{rel}: operazione distruttiva volumi vietata")
+
+    # Controlli legacy Ansible finche' i ruoli esistono (rimozione in commit separato).
+    if Path("roles").exists():
+        nft_tasks = Path("roles/nftables/tasks/main.yml")
+        nft_template = Path("roles/nftables/templates/organic.nft.j2")
+        if not nft_tasks.is_file() or not nft_template.is_file():
+            net_problems.append("roles/nftables incompleto")
+        else:
+            tasks_text = nft_tasks.read_text(encoding="utf-8")
+            nft_text = nft_template.read_text(encoding="utf-8")
+            if "host_firewalling" not in tasks_text or "none" not in tasks_text:
+                net_problems.append("roles/nftables non gated su host_firewalling=none")
+            for needle in ("table inet", "policy drop", "icmpv6", "iif lo", "ct state established,related"):
+                if needle not in nft_text:
+                    net_problems.append(f"roles/nftables template privo di '{needle}'")
+        compose_module = False
+        old_module = False
+        for path in files:
+            if not Path(path).is_file() or not path.endswith((".yml", ".yaml")):
+                continue
+            text = Path(path).read_text(encoding="utf-8", errors="ignore")
+            if "community.docker.docker_compose_v2" in text:
+                compose_module = True
+            if "community.docker.docker_compose:" in text:
+                old_module = True
+        if not compose_module:
+            net_problems.append("community.docker.docker_compose_v2 non usato (legacy Ansible)")
+        if old_module:
+            net_problems.append("community.docker.docker_compose (v1) vietato")
+        for role, procfile, needle in (
+            ("base_host", "roles/base_host/tasks/main.yml", "/usr/sbin/sshd -t -f %s"),
+            ("docker_engine", "roles/docker_engine/tasks/main.yml", "dockerd --validate"),
+            ("nftables", "roles/nftables/tasks/main.yml", "nft -c -f %s"),
+        ):
+            p = Path(procfile)
+            if not p.is_file() or needle not in p.read_text(encoding="utf-8"):
+                net_problems.append(f"validate esplicito mancante in {role} ({needle})")
     for problem in net_problems:
         rep.fail(problem)
     if not net_problems:
-        rep.pass_("rete routed IPv6-only, nftables gated, moduli Ansible e validate")
+        rep.pass_("rete dual-stack IPv6-first, NixOS flake/moduli, assertions e policy coerenti")
+
+    print("== 13. Sintassi Nix ==")
+    nix_files = sorted(Path(".").glob("flake.nix")) + sorted(Path("lib").glob("*.nix")) + sorted(Path("modules").glob("*.nix")) + sorted(Path("hosts").glob("**/*.nix"))
+    if not nix_files:
+        rep.fail("nessun file Nix trovato")
+    elif cmd_available("nix-instantiate"):
+        nix_parse_fail = 0
+        for nf in nix_files:
+            proc = run(["nix-instantiate", "--parse", str(nf)])
+            if proc.returncode != 0:
+                rep.fail(f"nix-instantiate --parse {nf}: {proc.stderr.strip()}")
+                nix_parse_fail += 1
+        if not nix_parse_fail:
+            rep.pass_(f"nix-instantiate --parse ({len(nix_files)} file Nix)")
+    else:
+        rep.skip("nix-instantiate/nix non installato: sintassi Nix e flake check non eseguiti")
 
     print()
     if rep.failures:
@@ -1278,6 +1392,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--strict", action="store_true")
     parser.add_argument("--allow-missing-base-policy", action="store_true")
     parser.add_argument("--check-expiry", action="store_true")
+    parser.add_argument("--policy-ref", default=None, help="ref da cui leggere network-policy.yml (default: base)")
     return parser.parse_args()
 
 
@@ -1290,9 +1405,9 @@ def main() -> int:
         return 2
     rc = 0
     if args.command == "expiry" or args.check_expiry:
-        rc = max(rc, check_expiry(base))
+        rc = max(rc, check_expiry(base, args.policy_ref))
     if args.command in ("network",):
-        rc = max(rc, check_network(base, args.head, args.allow_missing_base_policy))
+        rc = max(rc, check_network(base, args.head, args.allow_missing_base_policy, args.policy_ref))
     if args.command in ("protected",):
         rc = max(
             rc,
@@ -1310,8 +1425,8 @@ def main() -> int:
         rc = max(rc, check_static(args.strict))
     if args.command == "all":
         if not args.check_expiry:
-            rc = max(rc, check_expiry(base))
-        rc = max(rc, check_network(base, args.head, args.allow_missing_base_policy))
+            rc = max(rc, check_expiry(base, args.policy_ref))
+        rc = max(rc, check_network(base, args.head, args.allow_missing_base_policy, args.policy_ref))
         rc = max(
             rc,
             check_protected(

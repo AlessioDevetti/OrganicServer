@@ -55,6 +55,10 @@ class HelpersTest(unittest.TestCase):
             "ansible.cfg",
             "requirements.yml",
             "tools/validate_repo.py",
+            "flake.nix",
+            "lib/network-policy.nix",
+            "modules/stacks.nix",
+            "hosts/target/default.nix",
             "network-policy.yml",
             "AGENTS.md",
         ):
@@ -116,6 +120,57 @@ class ComposePolicyTest(unittest.TestCase):
         )
         self.assertEqual(violations, [])
         self.assertEqual(allowed, 0)
+
+    def test_dual_stack_allows_ipv4_network_fallback_not_ingress(self) -> None:
+        policy = {
+            "default_stack": "dual-stack-ipv6-first",
+            "ipv6_first": "true",
+            "ipv4_fallback": "true",
+            "ipv4_ingress": "forbidden",
+            "edge": {
+                "gateway_mode_ipv6": "routed",
+                "nat": "none",
+                "host_firewalling": "none",
+                "ingress_filtering": "upstream-router",
+                "egress_filtering": "upstream-router",
+                "ipv4_ingress": "forbidden",
+            },
+            "exceptions": [],
+        }
+        self.assertEqual(vr.policy_errors(policy), [])
+        self.assertTrue(vr.is_dual_stack(policy))
+        data = {
+            "services": {
+                "app": {
+                    "networks": {"edge": {"ipv6_address": "2001:db8:20::20"}},
+                    "ports": ["[::]:8080:8080"],
+                }
+            },
+            "networks": {
+                "edge": {
+                    "enable_ipv6": True,
+                    "enable_ipv4": True,
+                    "ipam": {
+                        "config": [
+                            {"subnet": "2001:db8:20::/64", "gateway": "2001:db8:20::1"},
+                            {"subnet": "192.0.2.0/24", "gateway": "192.0.2.1"},
+                        ]
+                    },
+                }
+            },
+        }
+        violations, allowed, _ = vr.check_compose_data(
+            "stacks/app/compose.yml", data, vr.parse_exceptions(policy), dual_stack=True
+        )
+        self.assertEqual(violations, [])
+        self.assertEqual(allowed, 0)
+
+        ingress_data = {"services": {"app": {"ports": ["0.0.0.0:8080:8080"]}}}
+        violations, allowed, _ = vr.check_compose_data(
+            "stacks/app/compose.yml", ingress_data, vr.parse_exceptions(policy), dual_stack=True
+        )
+        self.assertEqual(allowed, 0)
+        self.assertTrue(violations)
 
 
 if __name__ == "__main__":
