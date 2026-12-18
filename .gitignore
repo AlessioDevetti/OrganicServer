@@ -10,6 +10,7 @@ inventory/host_vars/*.yml
 !inventory/host_vars/*.example
 inventory/group_vars/all/vault.yml
 inventory/**/vault.yml
+hosts/target/hardware-configuration.nix
 *.vault
 .vault-pass
 vault-pass*
@@ -30,6 +31,9 @@ notify.env
 __pycache__/
 *.pyc
 collections/
+result
+result-*
+.direnv/
 
 # ------------------------------------------------------------------
 # Dati runtime/output agente (NON FIDATI, rigenerabili)

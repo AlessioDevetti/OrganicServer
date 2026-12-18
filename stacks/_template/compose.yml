@@ -67,7 +67,7 @@ services:
     # required: false keeps `docker compose config` usable on machines
     # where the secrets directory is not mounted yet.
     env_file:
-      - path: /etc/organic-server/secrets/example-app.env
+      - path: ${ORGANIC_STACK_ENV_FILE:-/etc/organic-server/secrets/example-app.env}
         required: false
 
     # Deterministic IPv6 addresses on the network that matches the role.
